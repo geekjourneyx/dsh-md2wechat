@@ -4,12 +4,38 @@ import {
   assertPendingSuggestion,
   assertReadOnlyAccess,
   assertRestoredArticle,
+  executeFixtureTool,
   historicalCardSeed,
   retainFixtureAgents,
   waitForFixtureCancellation,
 } from '../../scripts/creator-host-acceptance/support.mjs'
 
 describe('installed creator acceptance support', () => {
+  it('preserves a denied result through both host execution formats', async () => {
+    const input = { callId: 'probe', name: 'md2wechat_open_workspace', arguments: { sourcePath: '/outside.md' }, signal: new AbortController().signal }
+    const denied = { isError: true, error: { message: 'outside workspace' }, content: [] }
+    expect(await executeFixtureTool({ execute: async () => denied }, input)).toEqual(denied)
+    const tools = { setExecutor() {}, async execute(batch) {
+      expect(batch.calls).toEqual([{ type: 'tool-call', id: 'probe', name: 'md2wechat_open_workspace', arguments: '{"sourcePath":"/outside.md"}' }])
+      expect(batch.signal).toBe(input.signal)
+      return { results: [{ callId: 'probe', result: denied }], additionalContexts: [], concluded: false }
+    } }
+    expect(await executeFixtureTool(tools, input)).toEqual(denied)
+  })
+
+  it('rejects missing or unrelated batch results instead of accepting a false boundary pass', async () => {
+    for (const results of [[], [{ callId: 'another-probe', result: { isError: true } }]]) {
+      const tools = { setExecutor() {}, execute: async () => ({ results }) }
+      await expect(executeFixtureTool(tools, { callId: 'probe', name: 'probe', arguments: {} })).rejects.toThrow('boundary probe')
+    }
+  })
+
+  it('does not retry a failed batch using the legacy execution format', async () => {
+    const execute = vi.fn(async () => { throw new Error('host execution failed') })
+    await expect(executeFixtureTool({ setExecutor() {}, execute }, { callId: 'probe', name: 'probe', arguments: {} })).rejects.toThrow('host execution failed')
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
   it('resumes exact persisted sessions without creating replacements or requesting model work', async () => {
     const resume = vi.fn(async ({ resumeSessionId }) => ({ agent: { id: resumeSessionId } }))
     const create = vi.fn()
