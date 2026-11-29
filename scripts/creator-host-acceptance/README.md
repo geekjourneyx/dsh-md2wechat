@@ -3,7 +3,7 @@
 # Installed article-panel acceptance
 
 This harness installs one supplied archive into an isolated profile using published
-DSH 0.2.0-rc.2, 0.2.1-rc.2, 0.2.1-rc.3, 0.2.1-rc.4 or 0.2.1-rc.5. It never rebuilds or repacks that archive. The test-only
+DSH 0.2.0-rc.2, 0.2.1-rc.2, 0.2.1-rc.3, 0.2.1-rc.4, 0.2.1-rc.5 or 0.2.2-rc.5. It never rebuilds or repacks that archive. The test-only
 LlmAdapter emits a genuine tool call, executed by the real Agent loop. A second,
 retained session receives a text-only fixture greeting so the host sidebar lists it.
 It has no article tool call; importing through authenticated Remote must still expose
@@ -30,8 +30,8 @@ for cached dependencies; `--store /absolute/path` selects a prepared pnpm store.
 The old environment-variable invocation of `pnpm test:installed` remains available
 for source-build host diagnostics. Its report explicitly does not claim installed
 article-panel or browser acceptance. For the release gate, supply `--package` and run
-exactly the same archive against all three hosts and both official CLI versions, 3.3.0
-and 3.8.0; compare `packageSha256` across all six reports.
+exactly the same archive against all six hosts and both official CLI versions, 3.3.0
+and 3.8.0; compare `packageSha256` across all twelve reports.
 
 ## Safety boundaries
 

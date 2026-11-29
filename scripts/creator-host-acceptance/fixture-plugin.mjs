@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, rename } from 'node:fs/promises';
-import { historicalCardSeed, retainFixtureAgents, waitForFixtureCancellation } from './support.mjs';
+import { executeFixtureTool, historicalCardSeed, retainFixtureAgents, waitForFixtureCancellation } from './support.mjs';
 import { pathToFileURL } from 'node:url';
 const { LlmAdapter, createUserMessage }=await import(pathToFileURL(process.env.E2E_HOST_ROOT+'/node_modules/@deepseek-ai/dsh-llm/lib/index.js').href);
 // Test-only adapter emits a genuine tool call. The real loop owns execution,
@@ -50,7 +50,7 @@ class FixtureAdapter extends LlmAdapter {
 export function apply(ctx){
  ctx.llm.registerAdapter(['creator-fixture'],new FixtureAdapter());
  // Approval remains real and audited; only this explicit isolated fixture answers.
- ctx.on('approval/request',async(req,next)=>['md2wechat_preview','md2wechat_prepare_delivery','md2wechat_export','md2wechat_create_draft'].includes(req.toolName)?'allowed-once':next());
+ ctx.on('approval/request',async(req,next)=>['md2wechat_preview','md2wechat_prepare_delivery','md2wechat_export','md2wechat_create_draft'].includes(req.toolName)?'allowed-once':next(),{prepend:true});
  void ctx.loader.await().then(async()=>{
   const target=[...ctx.loader.entries()].find(e=>e.options.id==='dsh-md2wechat');
   if(!target)throw new Error('Installed plugin row missing');
@@ -78,9 +78,9 @@ export function apply(ctx){
     const deniedHandle=await ctx.agents.create({sessionId:randomUUID(),agentOptions:{provider:'creator-fixture',model:'fixture'},meta:{cwd:process.env.E2E_WORKSPACE},setup:c=>ctx.agentPresets.mount(c).then(()=>undefined)});
     try{
       deniedHandle.agent.session.append('sandbox/mode',{mode:'read-only'});
-      denied=await ctx.tools.execute({callId:'e2e-readonly',name:process.env.E2E_TOOL||'md2wechat_open_workspace',arguments:{sourcePath:process.env.E2E_SOURCE},agent:deniedHandle.agent,signal:new AbortController().signal});
+      denied=await executeFixtureTool(ctx.tools,{callId:'e2e-readonly',name:process.env.E2E_TOOL||'md2wechat_open_workspace',arguments:{sourcePath:process.env.E2E_SOURCE},agent:deniedHandle.agent,signal:new AbortController().signal});
     }finally{await deniedHandle.dispose();}
-    outside=await ctx.tools.execute({callId:'e2e-outside',name:process.env.E2E_TOOL||'md2wechat_open_workspace',arguments:{sourcePath:process.env.E2E_OUTSIDE_SOURCE},agent,signal:new AbortController().signal});
+    outside=await executeFixtureTool(ctx.tools,{callId:'e2e-outside',name:process.env.E2E_TOOL||'md2wechat_open_workspace',arguments:{sourcePath:process.env.E2E_OUTSIDE_SOURCE},agent,signal:new AbortController().signal});
     if(!process.env.E2E_TOOL){
       // Explicit historical fixture, not evidence that the main tool trajectory was synthesized.
       handles.legacy=await ctx.agents.create({sessionId:randomUUID(),agentOptions:{provider:'creator-fixture',model:'fixture'},meta:{cwd:process.env.E2E_WORKSPACE},seed:historicalCardSeed(agent.session.snapshotEvents(),'old-card-'+randomUUID()),setup:c=>ctx.agentPresets.mount(c).then(()=>undefined)});
