@@ -11,7 +11,7 @@
 
 [功能介绍](#功能介绍) · [安装](#安装) · [开始创作](#开始创作) · [配置](#配置) · [常见问题](#常见问题)
 
-> 本分支准备发布 **2.0.0-rc.6**，发布后可从 [发布页](https://github.com/geekjourneyx/dsh-md2wechat/releases/tag/v2.0.0-rc.6) 下载。历史 v1.0.0 是更早的工具流程，使用不同的宿主版本。
+> 当前预发布版为 **2.0.0-rc.6**，可从 [发布页](https://github.com/geekjourneyx/dsh-md2wechat/releases/tag/v2.0.0-rc.6) 下载。历史 v1.0.0 是更早的工具流程，使用不同的宿主版本。
 
 ## 功能介绍
 
@@ -76,7 +76,7 @@ md2wechat capabilities --json
 
 ### 安装插件
 
-**DSH `0.2.2-rc.5` 用户：** 需要 `2.0.0-rc.6` 安装包；旧版插件未声明支持此宿主，仅重装旧包不会解决版本拦截。发布前测试可使用下面的源码安装方式。
+**DSH `0.2.2-rc.5` 用户：** 需要 `2.0.0-rc.6` 安装包；旧版插件未声明支持此宿主，仅重装旧包不会解决版本拦截。也可使用下面的源码安装方式。
 
 从 [v2.0.0-rc.6 发布页](https://github.com/geekjourneyx/dsh-md2wechat/releases/tag/v2.0.0-rc.6) 下载 `geekjourneyx-dsh-md2wechat-2.0.0-rc.6.tgz` 和 `SHA256SUMS`，放在同一目录，先校验：
 
