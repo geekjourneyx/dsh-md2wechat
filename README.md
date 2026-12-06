@@ -32,7 +32,7 @@
 
 <img src="./assets/feature-wall-03.png" alt="59 个排版模块：矩阵、对话、流程、时间线、对比、数据、清单等真实渲染" width="100%">
 
-md2wechat 还提供多公众号账号配置，以及微信接口 IP 白名单和固定出口的接入说明。插件当前使用 DSH 中配置的一组公众号凭据，不提供界面内多账号切换或批量投递；相关配置见 [多账号与 IP 白名单](#多账号与-ip-白名单)。完整能力与配置文档请查看 [md2wechat-skill](https://github.com/geekjourneyx/md2wechat-skill)。
+md2wechat 还提供多公众号账号配置，以及微信接口 IP 白名单和固定出口的接入说明。插件使用 md2wechat CLI 当前选中的公众号账号，不提供界面内多账号切换或批量投递；相关配置见 [多账号与 IP 白名单](#多账号与-ip-白名单)。完整能力与配置文档请查看 [md2wechat-skill](https://github.com/geekjourneyx/md2wechat-skill)。
 
 ## 安装
 
@@ -43,7 +43,7 @@ md2wechat 还提供多公众号账号配置，以及微信接口 IP 白名单和
 - **包管理器：** 通过 npm 启动的 DSH 需要可用的 pnpm；打包宿主可能已内置。源码构建使用 pnpm `11.7.0`。
 - **md2wechat CLI：** 单独安装，支持 `v1` JSON 协议及插件需要的命令。`3.3.0` 和 `3.8.0` 是回归验证目标，不是唯一允许的版本。
 - **工作区：** Markdown 文件和本地图片放在当前会话工作区内。
-- **凭据：** 预览和导出需要排版服务的 API Key；保存公众号草稿及备用生图另需相应凭据，见 [配置](#配置)。
+- **凭据：** 生成排版预览需要排版服务的 API Key；保存公众号草稿及备用生图另需相应凭据，见 [配置](#配置)。
 
 ### 多版本兼容范围
 
@@ -105,7 +105,7 @@ dsh plugin --profile web add ./geekjourneyx-dsh-md2wechat-2.0.0-rc.6.tgz
 export MD2WECHAT_BINARY_PATH=/absolute/path/to/md2wechat
 ```
 
-从同一终端启动或重启 DSH。在另一个终端设置变量，不会改变已经运行的宿主。也可以在配置中设置 `binaryPath`，并保留 [配置](#配置) 中的凭据引用。指定路径无效时插件会报错，不会自动换用其他程序。
+从同一终端启动或重启 DSH。在另一个终端设置变量，不会改变已经运行的宿主。也可以在配置中设置 `binaryPath`。指定路径无效时插件会报错，不会自动换用其他程序。
 
 ### 检查并启用
 
@@ -114,7 +114,7 @@ dsh plugin --profile web why @geekjourneyx/dsh-md2wechat
 dsh --profile web --dump-config
 ```
 
-确认安装的插件版本是 `2.0.0-rc.6`，然后重启对应配置的 DSH，让宿主和网页客户端加载同一版本。CLI 缺失或不兼容时，插件会停止启用并提示原因。用户自行在 DSH 中添加所需凭据后，即可打开文章生成预览。
+确认安装的插件版本是 `2.0.0-rc.6`，然后重启对应配置的 DSH，让宿主和网页客户端加载同一版本。CLI 缺失或不兼容时，插件会停止启用并提示原因。在 md2wechat 中完成配置后，即可打开文章生成预览。
 
 ### 交给助手安装
 
@@ -214,34 +214,23 @@ dsh plugin --profile web add https://github.com/geekjourneyx/dsh-md2wechat/relea
 
 ## 配置
 
-插件通过 DSH 凭据服务读取以下引用：
+密钥、服务地址和公众号账号统一在 md2wechat CLI 中配置。已有 CLI 配置可以直接使用。首次配置可运行 `md2wechat config init` 生成示例文件，在本机配置文件中填写排版密钥 `api.md2wechat_key`，然后运行 `md2wechat doctor` 检查。保存公众号草稿时再配置公众号 AppID 和 Secret，使用备用生图时再配置图片服务密钥。
 
-| 引用名 | 用途 |
-|---|---|
-| `MD2WECHAT_API_KEY` | 排版预览与已审阅结果校验 |
-| `WECHAT_APPID`、`WECHAT_SECRET` | 上传微信素材、创建公众号草稿 |
-| `IMAGE_API_KEY` | 可选备用生图 |
-
-由用户在 DSH 中配置密钥，不要写进聊天、正文或插件配置文件。凭据只在需要时读取，不保存在文章文件中。排版使用 md2wechat API 服务，需要有效的 API Key；服务范围与费用见 [md2wechat 文档](https://github.com/geekjourneyx/md2wechat-skill#专业-api)。
+也可以请 Agent 帮你运行初始化和检查命令，真实密钥请自行在本机填写。插件使用启动 DSH 的用户环境及 md2wechat 的全局配置，文章工作区里的配置文件不会用于排版、生图或草稿操作。原先只在 DSH 保存的密钥需要填入 md2wechat 的配置。如果自定义的插件设置仍含 `credentialRefs` 或 `layoutBaseUrl`，请移除这两项。旧预览请重新生成。
 
 ### 多账号与 IP 白名单
 
-- **多公众号账号：** md2wechat CLI 支持命名账号及指定目标账号，配置方法见 [多账号配置文档](https://github.com/geekjourneyx/md2wechat-skill/blob/main/docs/CONFIG.md)。当前插件保存草稿时使用 DSH 配置的 `WECHAT_APPID` 和 `WECHAT_SECRET`，不会自动采用 CLI 的命名账号列表。使用其他公众号前，需配置对应的 DSH 凭据，并重新预览、核对目标账号和确认保存。
+- **多公众号账号：** md2wechat CLI 支持命名账号及指定目标账号，配置方法见 [多账号配置文档](https://github.com/geekjourneyx/md2wechat-skill/blob/main/docs/CONFIG.md)。上传素材和保存草稿使用 CLI 当前账号。切换账号后，请重新准备素材并审阅。
 - **IP 白名单：** 调用微信接口需要满足账号的 IP 白名单要求。配置步骤见 [微信凭证与 IP 白名单指南](https://github.com/geekjourneyx/md2wechat-skill/blob/main/docs/WECHAT-CREDENTIALS.md)。md2wechat 高级 API 服务可提供固定出口能力，具体开通条件以服务说明为准；插件不会自动修改微信后台白名单。
 
 ### 可选功能开关
 
-草稿与备用生图开关默认开启，但不代表批准了具体操作。若要保留草稿、关闭备用生图，可在对应配置目录的 `cordis.patch.yml` 中加入下面的配置。DSH 会替换整段 `config`，因此需保留路径和凭据引用：
+草稿与备用生图开关默认开启，但不代表批准了具体操作。若要保留草稿、关闭备用生图，可在对应配置目录的 `cordis.patch.yml` 中加入下面的配置。DSH 会替换整段 `config`，因此需保留可执行文件路径：
 
 ```yaml
 - id: dsh-md2wechat
   config:
     binaryPath: !!js process.env.MD2WECHAT_BINARY_PATH
-    credentialRefs:
-      MD2WECHAT_API_KEY: MD2WECHAT_API_KEY
-      WECHAT_APPID: WECHAT_APPID
-      WECHAT_SECRET: WECHAT_SECRET
-      IMAGE_API_KEY: IMAGE_API_KEY
     enableWechatWriteTools: true
     enableFallbackImageTool: false
 ```
@@ -262,7 +251,7 @@ dsh plugin --profile web add https://github.com/geekjourneyx/dsh-md2wechat/relea
 - **安装后没有文章入口：** 确认宿主和客户端版本匹配，重启后从「文章历史」选择会话，或在对话里请助手重新打开文章。
 - **文件只读或在工作区外：** 使用会话允许的位置，或通过宿主调整访问权限。插件不会自行扩大权限；覆盖导出文件也需确认。
 - **旧文章或快捷入口无法恢复：** 选择兼容的已保存版本，或把原 Markdown、保留的 `article.md` 重新打开为新文章，再生成和审阅预览。不会自动迁移或降低检查要求。
-- **缺少凭据：** 在 DSH 中添加相应引用，不要把密钥贴进对话。
+- **缺少凭据：** 运行 `md2wechat doctor` 检查，按提示补齐 md2wechat 的本机配置，再重试相关操作。
 - **状态目录被拒绝：** 自定义 `stateDir` 必须是位于工作区、文章产物和临时目录之外的绝对路径。
 - **上传或草稿结果不明：** 先到微信后台核对，再明确恢复。重开面板不会自动重试；CLI 内部可能重试上传，确认时会说明这一点。
 

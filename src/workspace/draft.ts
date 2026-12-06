@@ -86,26 +86,6 @@ export class DraftStateStore {
     if (after.status !== 'completed' || after.resultDigest !== resultDigest) throw new Error('draft authority contains a conflicting result')
   }
 
-  /** Create and immediately verify an empty private runtime directory for one operation. */
-  async prepareRuntime(store: ArtifactStore, operationId: string, signal?: AbortSignal): Promise<string> {
-    validateHash(operationId, 'draft operation identity')
-    const workspaceId = await this.initialize(store, true, signal)
-    const runtime = join(this.stateDir, 'draft-runtime', workspaceId, operationId)
-    await ensurePrivateAncestry(this.stateDir, runtime, true, signal)
-    await this.validateEmptyRuntime(runtime, signal)
-    return runtime
-  }
-
-  /** Revalidate runtime privacy, identity, and emptiness immediately before spawn. */
-  async validateEmptyRuntime(runtime: string, signal?: AbortSignal): Promise<void> {
-    signal?.throwIfAborted()
-    const canonicalState = await realpath(this.stateDir)
-    const canonical = await realpath(runtime)
-    if (!contains(canonicalState, canonical) || canonical !== resolve(runtime)) throw new Error('draft runtime changed or escaped')
-    await validatePrivateDirectory(canonical)
-    if ((await readdir(canonical)).length !== 0) throw new Error('draft runtime must be empty before spawn')
-  }
-
   private async initialize(store: ArtifactStore, create: boolean, signal?: AbortSignal): Promise<string> {
     signal?.throwIfAborted()
     const candidate = await canonicalProspective(this.stateDir)

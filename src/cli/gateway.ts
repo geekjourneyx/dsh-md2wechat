@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { creatorRemoteError } from '../creator/errors.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessOutcome, SubprocessOutputRead } from '@deepseek-ai/dsh-subprocess'
@@ -71,10 +75,7 @@ export function createCliGateway(ctx: Context, config: ResolvedConfig): CliGatew
     try {
       return await ctx.subprocess.resolveExecutable(config.binaryPath, {}, signal)
     } catch {
-      const message = signal?.aborted
-        ? 'configured md2wechat executable resolution cancelled'
-        : 'configured md2wechat executable could not be resolved. Set MD2WECHAT_BINARY_PATH to the verified executable file (not its install directory), or make md2wechat available on the DSH host process PATH; then restart that host. An explicit path never falls back to a different CLI.'
-      throw sanitizeError(new Error(message), [...(config.binaryPath === 'md2wechat' ? [] : [config.binaryPath]), ...Object.values(config.credentialRefs)])
+      throw creatorRemoteError(undefined, signal?.aborted ? 'OPERATION_CANCELLED' : 'CLI_UNAVAILABLE')
     }
   }
 
@@ -93,8 +94,11 @@ export function createCliGateway(ctx: Context, config: ResolvedConfig): CliGatew
     async run(argv, options = {}) {
       const control = createAbortControl(options.signal, options.timeoutMs ?? config.foregroundTimeoutMs)
       const secrets = options.secrets ?? []
+      let privateCwd: string | undefined
       try {
-        const response = await runWithRetries(ctx, config, resolve, argv, options, control.signal)
+        // Configuration belongs to the host user, never to the article directory.
+        if (usesCliConfig(argv)) privateCwd = await mkdtemp(join(tmpdir(), 'dsh-md2wechat-cli-'))
+        const response = await runWithRetries(ctx, config, resolve, argv, privateCwd ? { ...options, cwd: privateCwd } : options, control.signal)
         if (argv[0] === 'version' && response.success && response.status === 'completed') version = response.data!.version as string
         return response
       } catch (error) {
@@ -102,6 +106,7 @@ export function createCliGateway(ctx: Context, config: ResolvedConfig): CliGatew
         throw sanitizeError(control.classify(error), secrets)
       } finally {
         control.dispose()
+        if (privateCwd) await rm(privateCwd, { recursive: true, force: true }).catch(() => undefined)
       }
     },
   }
@@ -171,15 +176,14 @@ async function runOnce(
   if (stdout.lossy) throw new Error('CLI stdout exceeded the one-megabyte output limit')
   if (stderr.lossy) throw new Error('CLI stderr exceeded the 64-KiB diagnostic output limit')
   if (outcome.signal !== null) {
-    throw diagnosticError(`CLI process terminated by ${outcome.signal}`, stderr.text)
+    throw new Error(`CLI process terminated by ${outcome.signal}`)
   }
 
   let value: unknown
   try {
     value = JSON.parse(stdout.text)
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    throw diagnosticError(`CLI stdout must contain exactly one JSON value: ${detail}`, stderr.text)
+  } catch {
+    throw new Error('CLI stdout must contain exactly one JSON value')
   }
 
   const envelope = validateCliEnvelope(value, {
@@ -187,12 +191,9 @@ async function runOnce(
     requiredCommands: isCapabilityProbe(argv) ? REQUIRED_CLI_COMMANDS : [],
   })
   const exitCode = outcome.exitCode
-  if (exitCode === null) throw diagnosticError('CLI process exited without a code', stderr.text)
+  if (exitCode === null) throw new Error('CLI process exited without a code')
   if ((exitCode === 0) !== envelope.success) {
-    throw diagnosticError(
-      `CLI exit code ${exitCode} conflicts with response success ${String(envelope.success)}`,
-      stderr.text,
-    )
+    throw new Error(`CLI exit code ${exitCode} conflicts with response success ${String(envelope.success)}`)
   }
   return envelope
 }
@@ -202,9 +203,8 @@ function readCollected(output: SubprocessOutputRead | undefined, stream: 'stdout
   return output
 }
 
-function diagnosticError(message: string, diagnostic: string): Error {
-  const text = diagnostic.trim()
-  return new Error(text.length === 0 ? message : `${message}: ${text}`)
+function usesCliConfig(argv: readonly string[]): boolean {
+  return ['preview', 'inspect', 'advise', 'config', 'doctor', 'upload_image', 'create_draft', 'generate_image', 'generate_cover', 'generate_infographic'].includes(argv[0] ?? '')
 }
 
 async function waitForBeforeSpawn(

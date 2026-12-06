@@ -11,7 +11,7 @@ import { ArtifactStore } from '../../src/workspace/artifact-store.ts'
 import { DraftStateStore } from '../../src/workspace/draft.ts'
 import { ImagePlanStateStore } from '../../src/workspace/image-plan-state.ts'
 import { canonicalImagePlanId, createPersistedImageResult, encodeCanonical, imageResultPath, loadImagePlan } from '../../src/workspace/images.ts'
-import { createPreviewPublicationOwnership, createPreviewReceipt, createPreviewSnapshot, publishPreviewSnapshot } from '../../src/workspace/preview.ts'
+import { previewSigningKey, createPreviewPublicationOwnership, createPreviewReceipt, createPreviewSnapshot, publishPreviewSnapshot } from '../../src/workspace/preview.ts'
 import { computeArticleRevision } from '../../src/workspace/revision.ts'
 import type { ArticleManifest } from '../../src/workspace/revision.ts'
 
@@ -42,13 +42,15 @@ class Gateway implements CliGateway {
   entered?: () => void
   failure?: Error
   resolve() { return Promise.resolve('/fixture/md2wechat') }
-  async run(argv: readonly string[], options?: CliRunOptions) { if (options?.beforeSpawn) await options.beforeSpawn(options.signal ?? new AbortController().signal); const request = JSON.parse(await readFile(argv[1]!, 'utf8')); this.calls.push({ argv: [...argv], options, request }); this.entered?.(); await this.hold; if (this.failure) throw this.failure; return this.response }
+  account = { name: '', appid: 'wx-test' }
+  async run(argv: readonly string[], options?: CliRunOptions) { if (options?.beforeSpawn) await options.beforeSpawn(options.signal ?? new AbortController().signal); if (argv[0] === 'doctor') return { ...this.response, success: true, data: { checks: [{ id: 'wechat.config', status: 'pass' }] } }; if (argv[0] === 'config') return { ...this.response, success: true, status: 'completed', data: { current: this.account } }; const request = JSON.parse(await readFile(argv[1]!, 'utf8')); this.calls.push({ argv: [...argv], options, request }); this.entered?.(); await this.hold; if (this.failure) throw this.failure; return this.response }
 }
 
 describe('md2wechat_create_draft', () => {
   let temporary: string; let workspace: string; let stateDir: string; let store: ArtifactStore; let imageState: ImagePlanStateStore; let draftState: DraftStateStore
   let revisionId: string; let manifestPath: string; let receiptId: string; let planPaths: string[]; let approvals: Record<string, unknown>[]; let resolved: string[]; let gateway: Gateway; let approvalOutcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'; let articleBytes: Uint8Array; let articlePath: string; let heroPath: string
-  const previewKey = 'preview-secret'; const agent = { id: 'draft-agent' } as never
+  const previewKey = 'fixture-sensitive-value'
+  const agent = { id: 'draft-agent' } as never
   beforeEach(async () => {
     temporary = await mkdtemp(join(tmpdir(), 'dsh-md2wechat-draft-')); workspace = join(temporary, 'workspace'); await mkdir(workspace)
     stateDir = await mkdtemp(join(process.cwd(), '.draft-contract-state-')); store = new ArtifactStore(fileSystem(workspace) as never, workspace, '.dsh/md2wechat'); imageState = new ImagePlanStateStore(stateDir); draftState = new DraftStateStore(stateDir)
@@ -61,8 +63,8 @@ describe('md2wechat_create_draft', () => {
   afterEach(async () => { await import('node:fs/promises').then(fs => fs.rm(temporary, { recursive: true, force: true })); await import('node:fs/promises').then(fs => fs.rm(stateDir, { recursive: true, force: true })) })
 
   async function publishCurrentPreview(html: Uint8Array, assets: Parameters<typeof createPreviewReceipt>[0]['assets'], metadata = { title: 'Fixture', author: 'Author', digest: 'Digest' }) {
-    const snapshot = createPreviewSnapshot({ revisionId, articlePath, articleBytes, localImages: [{ path: heroPath, bytes: png }], layoutBaseUrl: 'https://www.md2wechat.cn', previewSettings: { mode: 'api', theme: 'default', fontSize: 'medium', backgroundType: 'none', output: 'standalone-html' }, credentialReference: 'MD2WECHAT_API_KEY', credentialValue: previewKey, pluginVersion: PLUGIN_VERSION, cliVersion: '3.3.0' })
-    const htmlPath = `revisions/${revisionId}/previews/html/${snapshot.id}.html`; const receipt = createPreviewReceipt({ snapshot, previewHtmlPath: htmlPath, previewHtmlBytes: html, credentialValue: previewKey, issuedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 600_000).toISOString(), metadata, assets }); await store.writeAtomic(htmlPath, html); await publishPreviewSnapshot(store, { state: 'published', snapshot, receipt, ownership: createPreviewPublicationOwnership() }); receiptId = receipt.id
+    const snapshot = createPreviewSnapshot({ revisionId, articlePath, articleBytes, localImages: [{ path: heroPath, bytes: png }], previewSettings: { mode: 'api', theme: 'default', fontSize: 'medium', backgroundType: 'none', output: 'standalone-html' }, signingKey: previewSigningKey, pluginVersion: PLUGIN_VERSION, cliVersion: '3.3.0' })
+    const htmlPath = `revisions/${revisionId}/previews/html/${snapshot.id}.html`; const receipt = createPreviewReceipt({ snapshot, previewHtmlPath: htmlPath, previewHtmlBytes: html, signingKey: previewSigningKey, issuedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 600_000).toISOString(), metadata, assets }); await store.writeAtomic(htmlPath, html); await publishPreviewSnapshot(store, { state: 'published', snapshot, receipt, ownership: createPreviewPublicationOwnership() }); receiptId = receipt.id
   }
 
   async function installPlan(id: string, kind: 'image' | 'cover', target: string, bytes: Uint8Array, mediaId: string, wechatUrl: string) {
@@ -71,7 +73,7 @@ describe('md2wechat_create_draft', () => {
     const items = [{ original, targetArtifactPath: `revisions/${revisionId}/${target}`, cliPlan }]; const planId = canonicalImagePlanId(revisionId, items); const path = `revisions/${revisionId}/plans/${planId}.json`; const planBytes = encodeCanonical({ schemaVersion: 1, planId, revisionId, createdAt: now.toISOString(), items }); await imageState.publish(store, { planPath: path, planId, revisionId, items, planBytes }); await store.createExclusive(path, planBytes)
     const plan = await loadImagePlan(store, path, revisionId, articlePath); const item = plan.items[0]!; await store.writeIdenticalOrNew(item.targetPath, bytes); const result = createPersistedImageResult({ plan, item, bytes, mimeType: 'image/png', remoteUrl: `https://images.example/${id}.png`, mediaId, wechatUrl, createdAt: now }); await store.createExclusive(imageResultPath(plan, item), encodeCanonical(result)); return path
   }
-  function deps(selectedStore = store) { return { gateway, store: selectedStore, state: draftState, imagePlanState: imageState, layoutBaseUrl: 'https://www.md2wechat.cn', credentialRefs: { MD2WECHAT_API_KEY: 'MD2WECHAT_API_KEY', WECHAT_APPID: 'WECHAT_APPID', WECHAT_SECRET: 'WECHAT_SECRET' }, credentials: { resolve(ref: string) { resolved.push(ref); return Promise.resolve({ value: ref === 'MD2WECHAT_API_KEY' ? previewKey : `secret-${ref}`, source: 'test' }) } }, approval: { request(request: Record<string, unknown>) { approvals.push(request); return Promise.resolve(approvalOutcome) } }, previewTheme: 'default', previewFontSize: 'medium' as const, previewBackgroundType: 'none' as const, now: () => new Date(now.getTime() + 60_000), reportAuditFailure() {} } }
+  function deps(selectedStore = store) { return { gateway, store: selectedStore, state: draftState, imagePlanState: imageState, approval: { request(request: Record<string, unknown>) { approvals.push(request); return Promise.resolve(approvalOutcome) } }, previewTheme: 'default', previewFontSize: 'medium' as const, previewBackgroundType: 'none' as const, now: () => new Date(now.getTime() + 60_000), reportAuditFailure() {} } }
   function exec(signal = new AbortController().signal) { return { signal, callId: 'draft-call' as never, name: 'md2wechat_create_draft', arguments: {}, rootCallId: 'draft-call' as never, token: Symbol('draft') as never, agent, deferContext() {}, concludeTurn() {} } }
 
   it('uses exact finalized preview bytes, one approval, isolated account environment, and replays without side effects', async () => {
@@ -81,8 +83,8 @@ describe('md2wechat_create_draft', () => {
       expect(result.cliVersion).toBe('unknown')
     }
     const tool = createDraftTool(deps()); const args = { manifestPath, previewReceiptId: receiptId, planPaths }; const result = await tool.execute(args, exec())
-    expect(approvals).toHaveLength(1); expect(String(approvals[0]!.reason)).toContain('does not mass-send or publish'); expect(resolved).toEqual(['MD2WECHAT_API_KEY', 'WECHAT_APPID', 'WECHAT_SECRET']); expect(gateway.calls).toHaveLength(1)
-    const call = gateway.calls[0]!; expect(call.argv).toEqual(['create_draft', expect.any(String), '--json']); expect(call.options?.cwd).toBe(call.options?.env?.HOME); expect(call.options?.env).toMatchObject({ WECHAT_ACCOUNT: '', WECHAT_PROXY_URL: '', XDG_CONFIG_HOME: call.options?.cwd, MD2WECHAT_API_KEY: previewKey, WECHAT_APPID: 'secret-WECHAT_APPID', WECHAT_SECRET: 'secret-WECHAT_SECRET' }); expect(call.options?.secrets).toEqual([previewKey, 'secret-WECHAT_APPID', 'secret-WECHAT_SECRET'])
+    expect(approvals).toHaveLength(1); expect(String(approvals[0]!.reason)).toContain('does not mass-send or publish'); expect(gateway.calls).toHaveLength(1)
+    const call = gateway.calls[0]!; expect(call.argv).toEqual(['create_draft', expect.any(String), '--json']); expect(call.options?.env).toBeUndefined()
     expect(call.request).toEqual({ articles: [{ author: 'Author', content: '<article>A<img class="hero" src="https://mmbiz.qpic.cn/body.png" alt="x">B</article>', digest: 'Digest', show_cover_pic: 1, thumb_media_id: 'cover-media', title: 'Fixture' }] })
     expect(result).toMatchObject({ manifestPath, revisionId, previewReceiptId: receiptId, draftId: 'draft-safe', draftUrl: 'https://mp.weixin.qq.com/draft/1', pluginVersion: PLUGIN_VERSION, cliVersion: '3.3.0' }); expect(JSON.stringify(result)).not.toContain('secret-')
     approvals.length = 0; resolved.length = 0; const replay = await tool.execute({ ...args, planPaths: [...planPaths].reverse() }, exec()); expect(replay).toEqual(result); expect(approvals).toHaveLength(0); expect(resolved).toHaveLength(0); expect(gateway.calls).toHaveLength(1)
@@ -133,11 +135,12 @@ describe('md2wechat_create_draft', () => {
     expect(approvals).toHaveLength(0); expect(resolved).toHaveLength(0); expect(gateway.calls).toHaveLength(0)
   })
 
-  it('fails missing credential configuration after approval but before resolution or started authority', async () => {
-    const dependencies = deps(); delete (dependencies.credentialRefs as Partial<typeof dependencies.credentialRefs>).WECHAT_SECRET
+  it('reports missing CLI account before approval or started authority', async () => {
+    const dependencies = deps(); gateway.account.appid = ''
     const args = { manifestPath, previewReceiptId: receiptId, planPaths }
-    await expect(createDraftTool(dependencies).execute(args, exec())).rejects.toThrow('not configured')
-    expect(approvals).toHaveLength(1); expect(resolved).toHaveLength(0); expect(gateway.calls).toHaveLength(0)
+    await expect(createDraftTool(dependencies).execute(args, exec())).rejects.toThrow('没有可用的公众号账号')
+    expect(approvals).toHaveLength(0); expect(resolved).toHaveLength(0); expect(gateway.calls).toHaveLength(0)
+    gateway.account.appid = 'wx-test'
     await expect(createDraftTool(deps()).execute(args, exec())).resolves.toMatchObject({ draftId: 'draft-safe' })
   })
 

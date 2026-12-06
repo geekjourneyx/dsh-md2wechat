@@ -1,7 +1,10 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { PLUGIN_VERSION } from '../version.ts'
 import { validateArtifactId, validateArtifactRelativePath } from './artifact-store.ts'
 import type { ArtifactPublicationOwnership, ArtifactStore } from './artifact-store.ts'
+
+// A restart invalidates old preview approvals without reading any CLI credentials.
+export const previewSigningKey = randomBytes(32).toString('hex')
 
 const PREVIEW_SCHEMA_VERSION = 1
 const PROOF_KEY_LABEL = 'dsh-md2wechat/preview-proof-key/v1'
@@ -33,7 +36,7 @@ export interface PreviewSnapshot {
   articleSha256: string
   localImages: readonly PreviewLocalImage[]
   transformations: {
-    layoutBaseUrl: string
+    renderId: string
     preview: PreviewSettings
   }
   accountProvenance: string
@@ -47,10 +50,9 @@ export interface PreviewSnapshotInput {
   articlePath: string
   articleBytes: Uint8Array
   localImages: readonly { path: string; bytes: Uint8Array }[]
-  layoutBaseUrl: string
+  renderId?: string
   previewSettings: PreviewSettings
-  credentialReference: string
-  credentialValue: string
+  signingKey: string
   pluginVersion: string
   cliVersion: string
 }
@@ -100,7 +102,7 @@ export interface PreviewReceiptInput {
   snapshot: PreviewSnapshot
   previewHtmlPath: string
   previewHtmlBytes: Uint8Array
-  credentialValue: string
+  signingKey: string
   issuedAt: string
   expiresAt: string
   metadata: PreviewMetadata
@@ -110,7 +112,7 @@ export interface PreviewReceiptInput {
 /** Currentness inputs that must reproduce the persisted snapshot and receipt. */
 export interface CurrentPreviewInput {
   snapshotInput: PreviewSnapshotInput
-  credentialValue: string
+  signingKey: string
   now: Date
   signal?: AbortSignal
 }
@@ -164,8 +166,8 @@ export function createPreviewPublicationOwnership(): PreviewPublicationOwnership
 
 /**
  * Create a relocation-stable snapshot from exact article, image, transformation, account, and version inputs.
- * @param input - Complete currentness material, including credentials used only for one-way derivation.
- * @returns Safe snapshot without credential references or values.
+ * @param input - Complete currentness material, including an ephemeral signing key.
+ * @returns Safe snapshot without the signing key.
  */
 export function createPreviewSnapshot(input: PreviewSnapshotInput): PreviewSnapshot {
   validateArtifactId(input.revisionId)
@@ -173,9 +175,7 @@ export function createPreviewSnapshot(input: PreviewSnapshotInput): PreviewSnaps
   validateArtifactRelativePath(input.articlePath)
   const expectedArticlePath = `revisions/${input.revisionId}/article.md`
   if (input.articlePath !== expectedArticlePath) throw new TypeError('preview article artifact path does not match its revision')
-  requiredSafeString(input.layoutBaseUrl, 'preview layout base URL')
-  requiredSafeString(input.credentialReference, 'preview credential reference')
-  requiredSafeString(input.credentialValue, 'preview credential value')
+  requiredSafeString(input.signingKey, 'preview signing key')
   requiredSafeString(input.pluginVersion, 'preview plugin version')
   requiredSafeString(input.cliVersion, 'preview CLI version')
   const settings = validatePreviewSettings(input.previewSettings)
@@ -198,8 +198,8 @@ export function createPreviewSnapshot(input: PreviewSnapshotInput): PreviewSnaps
     articlePath: input.articlePath,
     articleSha256: sha256(input.articleBytes),
     localImages,
-    transformations: { layoutBaseUrl: input.layoutBaseUrl, preview: settings },
-    accountProvenance: accountProvenance(input.credentialReference, input.credentialValue),
+    transformations: { renderId: input.renderId ?? 'default', preview: settings },
+    accountProvenance: accountProvenance('local-preview', input.signingKey),
     pluginVersion: input.pluginVersion,
     cliVersion: input.cliVersion,
   } as const
@@ -208,7 +208,7 @@ export function createPreviewSnapshot(input: PreviewSnapshotInput): PreviewSnaps
 
 /**
  * Bind one validated HTML artifact to a snapshot with an expiring HMAC receipt.
- * @param input - Snapshot, HTML bytes/path, credential value, and exact validity interval.
+ * @param input - Snapshot, HTML bytes/path, signing key, and exact validity interval.
  * @returns Safe signed receipt.
  */
 export function createPreviewReceipt(input: PreviewReceiptInput): PreviewReceipt {
@@ -221,7 +221,7 @@ export function createPreviewReceipt(input: PreviewReceiptInput): PreviewReceipt
   const issuedAt = canonicalTimestamp(input.issuedAt, 'preview receipt issue time')
   const expiresAt = canonicalTimestamp(input.expiresAt, 'preview receipt expiry time')
   if (Date.parse(expiresAt) <= Date.parse(issuedAt)) throw new TypeError('preview receipt expiry must follow its issue time')
-  requiredSafeString(input.credentialValue, 'preview credential value')
+  requiredSafeString(input.signingKey, 'preview signing key')
   const unsigned = {
     schemaVersion: PREVIEW_SCHEMA_VERSION,
     snapshotId: snapshot.id,
@@ -236,7 +236,7 @@ export function createPreviewReceipt(input: PreviewReceiptInput): PreviewReceipt
     pluginVersion: snapshot.pluginVersion,
     cliVersion: snapshot.cliVersion,
   } as const
-  const signature = sign(unsigned, input.credentialValue)
+  const signature = sign(unsigned, input.signingKey)
   const receipt = { ...unsigned, signature, id: sha256Text(canonicalJson({ ...unsigned, signature })) }
   assertReceiptBindings(snapshot, receipt)
   return receipt
@@ -283,21 +283,22 @@ export async function publishPreviewSnapshot(
 /**
  * Load the current pointer and prove every stored byte, path, version, account, expiry, and signature binding.
  * @param store - Contained artifact store.
- * @param input - Re-created current inputs, proof credential, clock, and optional cancellation.
+ * @param input - Re-created current inputs, signing key, clock, and optional cancellation.
  * @returns Fully verified current preview.
  */
 export async function validateCurrentPreview(store: ArtifactStore, input: CurrentPreviewInput): Promise<CurrentPreview> {
   try {
     input.signal?.throwIfAborted()
     if (Number.isNaN(input.now.getTime())) throw new Error('invalid current time')
-    const expected = createPreviewSnapshot(input.snapshotInput)
-    if (expected.pluginVersion !== PLUGIN_VERSION) throw new Error('version changed')
-    const manifestPath = currentManifestPath(expected.revisionId)
-    const pointer = parsePointer(await store.read(manifestPath, input.signal), expected.revisionId)
-    if (pointer.snapshotId !== expected.id) throw new Error('snapshot changed')
-    const paths = previewPathsFromPointer(pointer, expected.revisionId)
+    const revisionId = input.snapshotInput.revisionId
+    if (input.snapshotInput.pluginVersion !== PLUGIN_VERSION) throw new Error('version changed')
+    const manifestPath = currentManifestPath(revisionId)
+    const pointer = parsePointer(await store.read(manifestPath, input.signal), revisionId)
+    const paths = previewPathsFromPointer(pointer, revisionId)
     const snapshotBytes = await store.read(paths.snapshotPath, input.signal)
     const snapshot = parseSnapshot(snapshotBytes)
+    const expected = createPreviewSnapshot({ ...input.snapshotInput, renderId: snapshot.transformations.renderId })
+    if (pointer.snapshotId !== expected.id) throw new Error('snapshot changed')
     if (sha256(snapshotBytes) !== sha256(encodeCanonical(snapshot))) throw new Error('snapshot artifact bytes changed')
     if (canonicalJson(snapshot) !== canonicalJson(expected)) throw new Error('snapshot bytes changed')
     const receiptBytes = await store.read(paths.receiptPath, input.signal)
@@ -310,7 +311,7 @@ export async function validateCurrentPreview(store: ArtifactStore, input: Curren
       throw new Error('receipt is outside its validity interval')
     }
     const unsigned = unsignedReceipt(receipt)
-    const expectedSignature = sign(unsigned, input.credentialValue)
+    const expectedSignature = sign(unsigned, input.signingKey)
     if (!safeHexEqual(receipt.signature, expectedSignature)) throw new Error('signature changed')
     const html = await store.read(paths.previewHtmlPath, input.signal)
     if (html.byteLength < 1 || html.byteLength > MAX_PREVIEW_HTML_BYTES || sha256(html) !== receipt.previewHtmlSha256) {
@@ -436,7 +437,7 @@ function validateSnapshot(value: unknown): PreviewSnapshot {
     return { path: requiredSafeString(image.path, 'preview local image path'), sha256: hashString(image.sha256, 'preview local image hash') }
   })
   const transformations = plainRecord(snapshot.transformations, 'preview transformations must be an object')
-  assertExactKeys(transformations, ['layoutBaseUrl', 'preview'], 'preview transformations')
+  assertExactKeys(transformations, ['renderId', 'preview'], 'preview transformations')
   const safe: Omit<PreviewSnapshot, 'id'> = {
     schemaVersion: 1,
     revisionId,
@@ -444,7 +445,7 @@ function validateSnapshot(value: unknown): PreviewSnapshot {
     articleSha256: hashString(snapshot.articleSha256, 'preview article hash'),
     localImages,
     transformations: {
-      layoutBaseUrl: requiredSafeString(transformations.layoutBaseUrl, 'preview layout base URL'),
+      renderId: requiredSafeString(transformations.renderId, 'preview render ID'),
       preview: validatePreviewSettings(transformations.preview),
     },
     accountProvenance: hashString(snapshot.accountProvenance, 'preview account provenance'),
@@ -557,8 +558,8 @@ function boundedCodePoints(value: unknown, limit: number, field: string, empty: 
   return value
 }
 
-function sign(value: ReturnType<typeof unsignedReceipt>, credentialValue: string): string {
-  const proofKey = createHmac('sha256', credentialValue).update(PROOF_KEY_LABEL, 'utf8').digest()
+function sign(value: ReturnType<typeof unsignedReceipt>, signingKey: string): string {
+  const proofKey = createHmac('sha256', signingKey).update(PROOF_KEY_LABEL, 'utf8').digest()
   return createHmac('sha256', proofKey).update(canonicalJson(value), 'utf8').digest('hex')
 }
 

@@ -94,7 +94,6 @@ function baseInput(overrides: Partial<PreviewSnapshotInput> = {}): PreviewSnapsh
       { path: `revisions/${'a'.repeat(64)}/images/z.png`, bytes: Uint8Array.from([2]) },
       { path: `revisions/${'a'.repeat(64)}/images/a.png`, bytes: Uint8Array.from([1]) },
     ],
-    layoutBaseUrl: 'https://www.md2wechat.cn',
     previewSettings: {
       mode: 'api',
       theme: 'default',
@@ -102,8 +101,7 @@ function baseInput(overrides: Partial<PreviewSnapshotInput> = {}): PreviewSnapsh
       backgroundType: 'none',
       output: 'standalone-html',
     },
-    credentialReference: 'MD2WECHAT_API_KEY',
-    credentialValue: 'secret-one',
+    signingKey: 'secret-one',
     pluginVersion: PLUGIN_VERSION,
     cliVersion: '3.3.0',
     ...overrides,
@@ -141,13 +139,11 @@ describe('signed preview state', () => {
         { path: `revisions/${'a'.repeat(64)}/images/z.png`, bytes: Uint8Array.from([3]) },
         { path: `revisions/${'a'.repeat(64)}/images/a.png`, bytes: Uint8Array.from([1]) },
       ] }),
-      baseInput({ layoutBaseUrl: 'https://layout.example' }),
       baseInput({ previewSettings: { ...baseInput().previewSettings, theme: 'grace' } }),
       baseInput({ previewSettings: { ...baseInput().previewSettings, fontSize: 'large' } }),
       baseInput({ previewSettings: { ...baseInput().previewSettings, backgroundType: 'grid' } }),
       baseInput({ previewSettings: { ...baseInput().previewSettings, output: 'different-html' } }),
-      baseInput({ credentialReference: 'MD2WECHAT_PREVIEW_KEY' }),
-      baseInput({ credentialValue: 'secret-two' }),
+      baseInput({ signingKey: 'secret-two' }),
       baseInput({ pluginVersion: '1.0.1' }),
       baseInput({ cliVersion: '3.3.1' }),
     ]
@@ -164,7 +160,7 @@ describe('signed preview state', () => {
       snapshot,
       previewHtmlPath: `revisions/${snapshot.revisionId}/previews/html/${snapshot.id}.html`,
       previewHtmlBytes: encoder.encode('<article><img src="images/a.png"></article>'),
-      credentialValue: 'secret-one',
+      signingKey: 'secret-one',
       issuedAt: '2026-08-25T00:00:00.000Z',
       expiresAt: '2026-08-25T00:10:00.000Z',
       metadata: { title: '文章标题', author: '作者', digest: '摘要' },
@@ -179,7 +175,7 @@ describe('signed preview state', () => {
     for (const title of ['', '   ', '\u3000']) expect(() => createPreviewReceipt({
       snapshot,
       previewHtmlPath: `revisions/${snapshot.revisionId}/previews/html/${snapshot.id}.html`,
-      previewHtmlBytes: encoder.encode('x'), credentialValue: 'secret-one', issuedAt: '2026-08-25T00:00:00.000Z', expiresAt: '2026-08-25T00:10:00.000Z',
+      previewHtmlBytes: encoder.encode('x'), signingKey: 'secret-one', issuedAt: '2026-08-25T00:00:00.000Z', expiresAt: '2026-08-25T00:10:00.000Z',
       metadata: { title, author: '', digest: '' }, assets: [{ index: 0, kind: 'local', source: 'images/a.png', path: `revisions/${'a'.repeat(64)}/images/a.png`, sha256: createHash('sha256').update(Uint8Array.from([1])).digest('hex') }],
     })).toThrow('title')
   })
@@ -214,7 +210,7 @@ describe('signed preview state', () => {
       snapshot,
       previewHtmlPath,
       previewHtmlBytes: html,
-      credentialValue: input.credentialValue,
+      signingKey: input.signingKey,
       issuedAt: '2026-08-25T00:00:00.000Z',
       expiresAt: '2026-08-25T00:10:00.000Z',
       ...receiptProjection(input),
@@ -223,7 +219,7 @@ describe('signed preview state', () => {
     const committed = await publishPreviewSnapshot(store, { state: 'published', snapshot, receipt, ownership: createPreviewPublicationOwnership() })
     const verified = await validateCurrentPreview(store, {
       snapshotInput: input,
-      credentialValue: input.credentialValue,
+      signingKey: input.signingKey,
       now: new Date('2026-08-25T00:05:00.000Z'),
     })
     expect(verified).toMatchObject({ snapshot, receipt, manifestPath: committed.manifestPath, htmlPath: previewHtmlPath })
@@ -232,8 +228,7 @@ describe('signed preview state', () => {
     const staleInputs = [
       baseInput({ articleBytes: encoder.encode('# Changed\n') }),
       baseInput({ localImages: input.localImages.map((image, index) => index === 0 ? { ...image, bytes: Uint8Array.from([9]) } : image) }),
-      baseInput({ credentialValue: 'different-account' }),
-      baseInput({ layoutBaseUrl: 'https://changed.example' }),
+      baseInput({ signingKey: 'different-account' }),
       baseInput({ previewSettings: { ...baseInput().previewSettings, output: 'changed' } }),
       baseInput({ pluginVersion: '2.0.0' }),
       baseInput({ cliVersion: '4.0.0' }),
@@ -241,23 +236,23 @@ describe('signed preview state', () => {
     for (const snapshotInput of staleInputs) {
       await expect(validateCurrentPreview(store, {
         snapshotInput,
-        credentialValue: snapshotInput.credentialValue,
+        signingKey: snapshotInput.signingKey,
         now: new Date('2026-08-25T00:05:00.000Z'),
       })).rejects.toThrow('stale preview')
     }
     await expect(validateCurrentPreview(store, {
       snapshotInput: input,
-      credentialValue: input.credentialValue,
+      signingKey: input.signingKey,
       now: new Date('2026-08-25T00:10:00.001Z'),
     })).rejects.toThrow('stale preview')
     await expect(validateCurrentPreview(store, {
       snapshotInput: input,
-      credentialValue: input.credentialValue,
+      signingKey: input.signingKey,
       now: new Date('2026-08-24T23:59:59.999Z'),
     })).rejects.toThrow('stale preview')
     await expect(validateCurrentPreview(store, {
       snapshotInput: input,
-      credentialValue: input.credentialValue,
+      signingKey: input.signingKey,
       now: new Date(Number.NaN),
     })).rejects.toThrow('stale preview')
 
@@ -267,13 +262,13 @@ describe('signed preview state', () => {
     mutatedReceipt.signature = '0'.repeat(64)
     await store.writeAtomic(receiptPath, encoder.encode(`${JSON.stringify(mutatedReceipt)}\n`))
     await expect(validateCurrentPreview(store, {
-      snapshotInput: input, credentialValue: input.credentialValue, now: new Date('2026-08-25T00:05:00.000Z'),
+      snapshotInput: input, signingKey: input.signingKey, now: new Date('2026-08-25T00:05:00.000Z'),
     })).rejects.toThrow('stale preview')
     await store.writeAtomic(receiptPath, originalReceipt)
 
     await store.writeAtomic(previewHtmlPath, encoder.encode('<article>changed</article>'))
     await expect(validateCurrentPreview(store, {
-      snapshotInput: input, credentialValue: input.credentialValue, now: new Date('2026-08-25T00:05:00.000Z'),
+      snapshotInput: input, signingKey: input.signingKey, now: new Date('2026-08-25T00:05:00.000Z'),
     })).rejects.toThrow('stale preview')
   })
 
@@ -282,7 +277,7 @@ describe('signed preview state', () => {
     const failingStore = Object.create(store) as ArtifactStore
     failingStore.read = () => Promise.reject(new Error(raw))
     const stale = await validateCurrentPreview(failingStore, {
-      snapshotInput: baseInput(), credentialValue: 'secret-one', now: new Date('2026-08-25T00:05:00.000Z'),
+      snapshotInput: baseInput(), signingKey: 'secret-one', now: new Date('2026-08-25T00:05:00.000Z'),
     }).catch((error: unknown) => error)
     expect(stale).toBeInstanceOf(Error)
     expect((stale as Error).message).toBe('stale preview')
@@ -294,7 +289,7 @@ describe('signed preview state', () => {
     const controller = new AbortController()
     controller.abort(new Error(raw))
     const cancelled = await validateCurrentPreview(store, {
-      snapshotInput: baseInput(), credentialValue: 'secret-one', now: new Date('2026-08-25T00:05:00.000Z'), signal: controller.signal,
+      snapshotInput: baseInput(), signingKey: 'secret-one', now: new Date('2026-08-25T00:05:00.000Z'), signal: controller.signal,
     }).catch((error: unknown) => error)
     expect(cancelled).toBeInstanceOf(Error)
     expect((cancelled as Error).message).toBe('preview validation cancelled')
@@ -309,7 +304,7 @@ describe('signed preview state', () => {
     const html = encoder.encode('<article>ready</article>')
     const previewHtmlPath = `revisions/${snapshot.revisionId}/previews/html/${snapshot.id}.html`
     const receipt = createPreviewReceipt({
-      snapshot, previewHtmlPath, previewHtmlBytes: html, credentialValue: input.credentialValue,
+      snapshot, previewHtmlPath, previewHtmlBytes: html, signingKey: input.signingKey,
       issuedAt: '2026-08-25T00:00:00.000Z', expiresAt: '2026-08-25T00:10:00.000Z',
       ...receiptProjection(input),
     })
@@ -322,7 +317,7 @@ describe('signed preview state', () => {
     const pointerBytes = await store.read(committed.manifestPath)
     const assertStale = async (): Promise<void> => {
       await expect(validateCurrentPreview(store, {
-        snapshotInput: input, credentialValue: input.credentialValue, now: new Date('2026-08-25T00:05:00.000Z'),
+        snapshotInput: input, signingKey: input.signingKey, now: new Date('2026-08-25T00:05:00.000Z'),
       })).rejects.toThrow('stale preview')
     }
 
@@ -347,7 +342,7 @@ describe('signed preview state', () => {
     await assertStale()
 
     const invalidSignature = createPreviewReceipt({
-      snapshot, previewHtmlPath, previewHtmlBytes: html, credentialValue: 'wrong-proof-key',
+      snapshot, previewHtmlPath, previewHtmlBytes: html, signingKey: 'wrong-proof-key',
       issuedAt: '2026-08-25T00:00:00.000Z', expiresAt: '2026-08-25T00:10:00.000Z',
       ...receiptProjection(input),
     })
@@ -361,7 +356,7 @@ describe('signed preview state', () => {
     const html = encoder.encode('<article>ready</article>')
     const previewHtmlPath = `revisions/${snapshot.revisionId}/previews/html/${snapshot.id}.html`
     const receipt = createPreviewReceipt({
-      snapshot, previewHtmlPath, previewHtmlBytes: html, credentialValue: input.credentialValue,
+      snapshot, previewHtmlPath, previewHtmlBytes: html, signingKey: input.signingKey,
       issuedAt: '2026-08-25T00:00:00.000Z', expiresAt: '2026-08-25T00:10:00.000Z',
       ...receiptProjection(input),
     })
@@ -391,7 +386,7 @@ describe('signed preview state', () => {
     const previewHtmlPath = `revisions/${snapshot.revisionId}/previews/html/${snapshot.id}.html`
     const snapshotPath = `revisions/${snapshot.revisionId}/previews/snapshots/${snapshot.id}.json`
     const receipt = createPreviewReceipt({
-      snapshot, previewHtmlPath, previewHtmlBytes: html, credentialValue: input.credentialValue,
+      snapshot, previewHtmlPath, previewHtmlBytes: html, signingKey: input.signingKey,
       issuedAt: '2026-08-25T00:00:00.000Z', expiresAt: '2026-08-25T00:10:00.000Z',
       ...receiptProjection(input),
     })

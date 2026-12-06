@@ -7,6 +7,8 @@ const config = /* FIXTURE_CONFIG */ null;
 const args=process.argv.slice(2),command=args[0];
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 if(['upload_image','create_draft'].includes(command)){
+ const accountIndex=args.indexOf('--wechat-account');
+ if(accountIndex<0||args[accountIndex+1]!=='editorial')throw new Error('Expected the selected CLI account');
  const bytes=await readFile(args[1]);const hash=digest(bytes);
  const request=command==='create_draft'?JSON.parse(bytes):null;
  await appendFile(config.log,JSON.stringify({command,sha256:hash,...(request?{request,contentSha256:digest(request.articles[0].content)}:{byteSize:bytes.length})})+'\n');

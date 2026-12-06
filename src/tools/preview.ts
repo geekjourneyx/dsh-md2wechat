@@ -1,16 +1,13 @@
 import { creatorCliError, creatorRemoteError, knownCreatorFailure } from '../creator/errors.ts'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { dirname, posix } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
-import type { CredentialEnvironmentName } from '../config.ts'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { probeCliVersion } from '../cli/gateway.ts'
 import type { CliGateway } from '../cli/gateway.ts'
 import type { CliEnvelope } from '../cli/protocol.ts'
-import { resolveOperationEnv } from '../security/credentials.ts'
-import type { OperationCredentialServices } from '../security/credentials.ts'
 import { PLUGIN_VERSION, UNKNOWN_CLI_VERSION } from '../version.ts'
 import type { ArtifactReadAuthorization, ArtifactStore } from '../workspace/artifact-store.ts'
 import { appendOperation } from '../workspace/revision.ts'
@@ -20,6 +17,7 @@ import {
   createPreviewReceipt,
   createPreviewSnapshot,
   PREVIEW_HTML_LIMIT_BYTES,
+  previewSigningKey,
   publishPreviewSnapshot,
 } from '../workspace/preview.ts'
 import type { PreviewSnapshotInput, PreviewTransaction } from '../workspace/preview.ts'
@@ -43,9 +41,6 @@ type PreviewBackgroundType = 'default' | 'grid' | 'none'
 export interface PreviewToolDependencies {
   gateway: CliGateway
   store: ArtifactStore
-  layoutBaseUrl: string
-  credentialRefs: OperationCredentialServices['credentialRefs']
-  credentials: OperationCredentialServices['credentials']
   approval: Pick<Context['approval'], 'request'>
   previewTheme: string
   previewFontSize: PreviewFontSize
@@ -76,15 +71,11 @@ export interface PreparedPreviewInputs {
 
 /**
  * Create the approved provider-backed article preview tool.
- * @param dependencies - Gateway, storage, rendering config, credentials, approval service, clock, and TTL.
  * @returns Registry-ready typed DSH tool.
  */
 export function createPreviewOperation({
   gateway,
   store,
-  layoutBaseUrl,
-  credentialRefs,
-  credentials,
   approval,
   previewTheme,
   previewFontSize,
@@ -94,7 +85,6 @@ export function createPreviewOperation({
   reportAuditFailure,
 }: PreviewToolDependencies, origin: 'tool' | 'user-interface' = 'tool') {
   if (!Number.isSafeInteger(previewTtlMs) || previewTtlMs < 1) throw new TypeError('preview TTL must be a positive safe integer')
-  requiredSafeString(layoutBaseUrl, 'preview layout base URL')
   requiredSafeString(previewTheme, 'preview theme')
   oneOf(previewFontSize, ['small', 'medium', 'large'], 'preview font size')
   oneOf(previewBackgroundType, ['default', 'grid', 'none'], 'preview background type')
@@ -112,21 +102,11 @@ export function createPreviewOperation({
           agent: exec.agent,
           toolName: TOOL_NAME,
           callId: exec.callId,
-          reason: `Send this article to ${layoutBaseUrl} to generate its preview using the configured md2wechat credential.`,
+          reason: 'Send this article to the rendering service configured in md2wechat to generate a preview.',
           signal: exec.signal,
         })
         assertApproved(outcome)
         }
-        exec.signal.throwIfAborted()
-
-        const credentialReference = credentialRefs.MD2WECHAT_API_KEY
-        if (credentialReference === undefined) throw new SafePreviewError('MD2WECHAT_API_KEY is not configured for article preview')
-        const resolved = await resolveOperationEnv(['MD2WECHAT_API_KEY'] satisfies readonly CredentialEnvironmentName[], {
-          credentialRefs,
-          credentials,
-        })
-        const credentialValue = resolved.env.MD2WECHAT_API_KEY
-        if (credentialValue === undefined) throw new SafePreviewError('MD2WECHAT_API_KEY is not configured for article preview')
         exec.signal.throwIfAborted()
 
         const queueIdentity = await store.canonicalIdentity(
@@ -142,15 +122,13 @@ export function createPreviewOperation({
           const cliVersion = await probeCliVersion(gateway, exec.signal)
           const snapshotInput = previewSnapshotInputFor(
             prepared,
-            layoutBaseUrl,
-            credentialReference,
-            credentialValue,
             previewTheme,
             previewFontSize,
             previewBackgroundType,
             cliVersion,
           )
-          const snapshot = createPreviewSnapshot(snapshotInput)
+          const renderId = randomUUID()
+          const snapshot = createPreviewSnapshot({ ...snapshotInput, renderId })
           let transaction: PreviewTransaction = { state: 'prepared', snapshot }
           const previewHtmlPath = `revisions/${snapshot.revisionId}/previews/html/${snapshot.id}.html`
           const stage = await store.stageOutput(previewHtmlPath, exec.signal, { immutable: true })
@@ -165,24 +143,19 @@ export function createPreviewOperation({
               '--json',
             ] as const
             const response = await gateway.run(argv, {
-              env: { MD2WECHAT_API_KEY: credentialValue, MD2WECHAT_BASE_URL: layoutBaseUrl },
-              secrets: resolved.secrets,
               signal: exec.signal,
               beforeSpawn: async (spawnSignal) => {
                 await prepared.current.articleAuthorization.beforeSpawn(spawnSignal)
                 for (const image of prepared.localImages) await image.authorization.beforeSpawn(spawnSignal)
                 await stage.beforeSpawn(spawnSignal)
                 const current = await preparePreviewInputs(store, args.manifestPath, spawnSignal)
-                const currentSnapshot = createPreviewSnapshot(previewSnapshotInputFor(
+                const currentSnapshot = createPreviewSnapshot({ ...previewSnapshotInputFor(
                   current,
-                  layoutBaseUrl,
-                  credentialReference,
-                  credentialValue,
                   previewTheme,
                   previewFontSize,
                   previewBackgroundType,
                   await probeCliVersion(gateway, spawnSignal),
-                ))
+                ), renderId })
                 if (currentSnapshot.id !== snapshot.id) throw new SafePreviewError('preview inputs changed before spawn')
               },
             })
@@ -200,7 +173,7 @@ export function createPreviewOperation({
               snapshot,
               previewHtmlPath,
               previewHtmlBytes: html,
-              credentialValue,
+              signingKey: previewSigningKey,
               issuedAt: issued.toISOString(),
               expiresAt: expires.toISOString(),
               metadata: projection.metadata,
@@ -220,7 +193,7 @@ export function createPreviewOperation({
                   previewHtmlPath,
                   expiresAt: receipt.expiresAt,
                 },
-              }, resolved.secrets)
+              }, [])
             } catch (operationHistoryError) {
               void operationHistoryError
               try {
@@ -294,22 +267,16 @@ export function createPreviewTool(dependencies: PreviewToolDependencies) {
 }
 
 /**
- * Reconstruct the exact signed preview snapshot input from current bytes, config, and proof credential.
+ * Reconstruct the exact signed preview snapshot input from current bytes, config, and signing key.
  * @param prepared - Current immutable article and image bytes.
- * @param layoutBaseUrl - Configured layout origin.
- * @param credentialReference - Stable proof credential reference.
- * @param credentialValue - Resolved proof credential value used only for one-way derivation.
  * @param previewTheme - Exact preview theme.
  * @param previewFontSize - Exact preview font size.
  * @param previewBackgroundType - Exact preview background.
  * @param cliVersion - Freshly observed CLI identity bound into the signed preview.
- * @returns Complete snapshot input without persisting credential material.
+ * @returns Complete snapshot input without persisting the signing key.
  */
 export function previewSnapshotInputFor(
   prepared: PreparedPreviewInputs,
-  layoutBaseUrl: string,
-  credentialReference: string,
-  credentialValue: string,
   previewTheme: string,
   previewFontSize: PreviewFontSize,
   previewBackgroundType: PreviewBackgroundType,
@@ -320,7 +287,6 @@ export function previewSnapshotInputFor(
     articlePath: prepared.current.articlePath,
     articleBytes: prepared.current.articleBytes,
     localImages: prepared.localImages.map(image => ({ path: image.path, bytes: image.bytes })),
-    layoutBaseUrl,
     previewSettings: {
       mode: PREVIEW_MODE,
       theme: previewTheme,
@@ -328,8 +294,7 @@ export function previewSnapshotInputFor(
       backgroundType: previewBackgroundType,
       output: PREVIEW_OUTPUT,
     },
-    credentialReference,
-    credentialValue,
+    signingKey: previewSigningKey,
     pluginVersion: PLUGIN_VERSION,
     cliVersion,
   }

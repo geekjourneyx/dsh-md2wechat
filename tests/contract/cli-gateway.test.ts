@@ -13,7 +13,6 @@ const baseConfig: ResolvedConfig = {
   binaryPath: fakeCli,
   artifactsDir: '.dsh/md2wechat',
   stateDir: '/var/lib/dsh/plugins/dsh-md2wechat',
-  layoutBaseUrl: 'https://www.md2wechat.cn',
   previewTheme: 'default',
   previewFontSize: 'medium',
   previewBackgroundType: 'none',
@@ -23,7 +22,6 @@ const baseConfig: ResolvedConfig = {
   safeReadRetryDelayMs: 1,
   foregroundTimeoutMs: 120_000,
   imageJobTimeoutMs: 900_000,
-  credentialRefs: {},
 }
 
 const context = new Context()
@@ -78,15 +76,14 @@ describe('CLI gateway', () => {
     const missingPath = join(tmpdir(), 'needle-private-md2wechat')
     const unresolved = gateway({
       binaryPath: missingPath,
-      credentialRefs: { WECHAT_SECRET: 'needle-secret-reference' },
     })
     const error = await unresolved.resolve().catch((failure: unknown) => failure)
     expect(error).toBeInstanceOf(Error)
-    expect((error as Error).message).toContain('configured md2wechat executable could not be resolved')
+    expect((error as Error).message).toContain('CLI_UNAVAILABLE')
     expect((error as Error).message).not.toContain('needle')
 
     await expect(unresolved.resolve(AbortSignal.abort('needle-cancel-reason')))
-      .rejects.toThrow('resolution cancelled')
+      .rejects.toThrow('OPERATION_CANCELLED')
   })
 
   it('runs the version and complete capability probes', async () => {
@@ -264,7 +261,7 @@ describe('CLI gateway', () => {
     })).resolves.toMatchObject({ data: { stdin: 'article' } })
 
     const cwd = await mkdtemp(join(tmpdir(), 'dsh-md2wechat-cwd-'))
-    await expect(gateway().run(['inspect', '--json'], {
+    await expect(gateway().run(['title', '--json'], {
       cwd,
       env: { FAKE_MD2WECHAT_BEHAVIOR: 'cwd' },
     })).resolves.toMatchObject({ data: { cwd: await realpath(cwd) } })

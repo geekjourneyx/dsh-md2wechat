@@ -14,7 +14,7 @@ import { ArtifactStore } from '../../src/workspace/artifact-store.ts'
 import { DraftStateStore } from '../../src/workspace/draft.ts'
 import { encodeCanonical } from '../../src/workspace/images.ts'
 import { computeArticleRevision } from '../../src/workspace/revision.ts'
-import { createPreviewPublicationOwnership, createPreviewReceipt, createPreviewSnapshot, publishPreviewSnapshot } from '../../src/workspace/preview.ts'
+import { previewSigningKey, createPreviewPublicationOwnership, createPreviewReceipt, createPreviewSnapshot, publishPreviewSnapshot } from '../../src/workspace/preview.ts'
 
 const roots: string[] = []
 const now = new Date('2026-10-20T08:00:00.000Z')
@@ -61,16 +61,16 @@ async function fixture(localOnly = false, bodyBytes = png, onlineSource?: string
   await store.writeAtomic(`revisions/${revision.id}/images/unselected.png`, Buffer.from([...png.slice(0, 8), 3]))
   const cover: ImageCandidate = { id: 'selected-cover', revisionId: revision.id, kind: 'cover', path: coverPath, sha256: hash(coverPng), contentType: 'image/png', byteSize: coverPng.length, alt: 'Cover' }
   const html = Buffer.from('\uFEFF<article>Exact\r\n<img class="hero" src="images/body.png" alt="x">  End</article>\r\n' + (onlineSource ? `<img src="${onlineSource.replaceAll('&', '&amp;')}">\r\n` : ''))
-  const snapshot = createPreviewSnapshot({ revisionId: revision.id, articlePath, articleBytes, localImages: [{ path: bodyPath, bytes: bodyBytes }], layoutBaseUrl: 'https://www.md2wechat.cn', previewSettings: { mode: 'api', theme: 'default', fontSize: 'medium', backgroundType: 'none', output: 'standalone-html' }, credentialReference: 'MD2WECHAT_API_KEY', credentialValue: 'preview-key', pluginVersion: PLUGIN_VERSION, cliVersion: '3.3.0' })
+  const snapshot = createPreviewSnapshot({ revisionId: revision.id, articlePath, articleBytes, localImages: [{ path: bodyPath, bytes: bodyBytes }], previewSettings: { mode: 'api', theme: 'default', fontSize: 'medium', backgroundType: 'none', output: 'standalone-html' }, signingKey: previewSigningKey, pluginVersion: PLUGIN_VERSION, cliVersion: '3.3.0' })
   const htmlPath = `revisions/${revision.id}/previews/html/${snapshot.id}.html`
-  const receipt = createPreviewReceipt({ snapshot, previewHtmlPath: htmlPath, previewHtmlBytes: html, credentialValue: 'preview-key', issuedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 600_000).toISOString(), metadata: { title: 'Article', author: 'Author', digest: 'Summary' }, assets: [{ index: 0, kind: 'local', source: 'images/body.png', path: bodyPath, sha256: hash(bodyBytes) }, ...(onlineSource ? [{ index: 1, kind: 'online' as const, source: onlineSource }] : [])] })
+  const receipt = createPreviewReceipt({ snapshot, previewHtmlPath: htmlPath, previewHtmlBytes: html, signingKey: previewSigningKey, issuedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 600_000).toISOString(), metadata: { title: 'Article', author: 'Author', digest: 'Summary' }, assets: [{ index: 0, kind: 'local', source: 'images/body.png', path: bodyPath, sha256: hash(bodyBytes) }, ...(onlineSource ? [{ index: 1, kind: 'online' as const, source: onlineSource }] : [])] })
   await store.writeAtomic(htmlPath, html)
   await publishPreviewSnapshot(store, { state: 'published', snapshot, receipt, ownership: createPreviewPublicationOwnership() })
   const calls: Array<{ argv: readonly string[]; options?: CliRunOptions; request?: unknown }> = []
   const approvals: Array<Record<string, unknown>> = []
   const resolved: string[] = []
   const control: {
-    approval: 'allowed-once' | 'rejected'; account: string; clock: Date; previewKey: string
+    approval: 'allowed-once' | 'rejected'; account: string; accountName?: string; clock: Date; previewKey: string
     beforeApproval?: () => Promise<void>
     respond?: (argv: readonly string[], index: number) => CliEnvelope
   } = { approval: 'allowed-once', account: 'wx-account', clock: new Date(now.getTime() + 1000), previewKey: 'preview-key' }
@@ -78,6 +78,8 @@ async function fixture(localOnly = false, bodyBytes = png, onlineSource?: string
     resolve: async () => '/fixture/md2wechat',
     async run(argv: readonly string[], options?: CliRunOptions) {
       await options?.beforeSpawn?.(options.signal ?? signal)
+      if (argv[0] === 'doctor') return success({ checks: [{ id: 'wechat.config', status: 'pass' }] })
+      if (argv[0] === 'config') return success({ current: localOnly ? null : { appid: control.account, name: control.accountName ?? '' } })
       const request = argv[0] === 'create_draft' ? JSON.parse(await readFile(argv[1]!, 'utf8')) : undefined
       calls.push({ argv, ...(options ? { options } : {}), ...(request ? { request } : {}) })
       if (control.respond) return control.respond(argv, calls.length)
@@ -86,10 +88,8 @@ async function fixture(localOnly = false, bodyBytes = png, onlineSource?: string
         : success({ media_id: 'draft-one', draft_url: 'https://mp.weixin.qq.com/draft/one' })
     },
   }
-  const settings = { layoutBaseUrl: 'https://www.md2wechat.cn', previewFontSize: 'medium' as const, previewBackgroundType: 'none' as const }
+  const settings = { previewFontSize: 'medium' as const, previewBackgroundType: 'none' as const }
   const dependencies: CreatorDeliveryDependencies = { store, gateway, state: new DraftStateStore(stateDir), ...settings, now: () => control.clock,
-    credentialRefs: localOnly ? { MD2WECHAT_API_KEY: 'MD2WECHAT_API_KEY' } : { MD2WECHAT_API_KEY: 'MD2WECHAT_API_KEY', WECHAT_APPID: 'WECHAT_APPID', WECHAT_SECRET: 'WECHAT_SECRET' },
-    credentials: { resolve: async (ref: string) => { resolved.push(ref); return { value: ref === 'MD2WECHAT_API_KEY' ? control.previewKey : ref === 'WECHAT_APPID' ? control.account : 'account-secret', source: 'test' } } },
     approval: { request: async (request: unknown) => { approvals.push(request as Record<string, unknown>); await control.beforeApproval?.(); return control.approval } },
   }
   const delivery = createCreatorDelivery(dependencies)
@@ -111,12 +111,10 @@ describe('creator portable local delivery', () => {
     expect(proof.assets).toEqual([])
     expect(await f.store.read(f.htmlPath)).toEqual(f.html)
     expect(f.approvals).toEqual([]); expect(f.calls).toEqual([])
-    expect(f.resolved).toEqual(['MD2WECHAT_API_KEY'])
     const destinationPath = join(f.workspace, 'exports', 'article.html')
     await f.delivery.exportLocal({ proof, revision: args.revision, theme: args.theme, destinationPath }, f.exec)
     expect(await readFile(destinationPath)).toEqual(html)
     expect(f.approvals).toHaveLength(1)
-    expect(f.resolved).toEqual(['MD2WECHAT_API_KEY', 'MD2WECHAT_API_KEY'])
     expect(f.calls).toEqual([])
   })
 
@@ -146,13 +144,10 @@ describe('creator portable local delivery', () => {
     expect(f.calls).toEqual([])
   })
 
-  it('rejects a changed preview credential and base receipt instead of exporting stale portable HTML', async () => {
+  it('rejects a changed base receipt instead of exporting stale portable HTML', async () => {
     const f = await fixture(true)
     const proof = await f.delivery.prepareLocal(f.args, f.exec)
     const args = { proof, revision: f.args.revision, theme: 'default', destinationPath: join(f.workspace, 'no.html') }
-    f.control.previewKey = 'rotated-key'
-    await expect(f.delivery.exportLocal(args, f.exec)).rejects.toThrow()
-    f.control.previewKey = 'preview-key'
     await writeFile(f.store.resolve(f.htmlPath), '<p>changed original preview</p>')
     await expect(f.delivery.exportLocal(args, f.exec)).rejects.toThrow()
     await expect(readFile(args.destinationPath)).rejects.toThrow()
@@ -171,11 +166,11 @@ describe('creator portable local delivery', () => {
     expect(f.calls).toEqual([])
   })
 
-  it('binds portable exports to the original signed layout configuration', async () => {
+  it('binds portable exports to the original preview settings', async () => {
     const f = await fixture(true)
     const proof = await f.delivery.prepareLocal(f.args, f.exec)
     const destinationPath = join(f.workspace, 'no.html')
-    f.dependencies.layoutBaseUrl = 'https://different.example'
+    f.dependencies.previewBackgroundType = 'grid'
     await expect(f.delivery.exportLocal({ proof, revision: f.args.revision, theme: 'default', destinationPath }, f.exec)).rejects.toThrow()
     await expect(readFile(destinationPath)).rejects.toThrow()
     expect(f.calls).toEqual([])
@@ -213,9 +208,7 @@ describe('creator exact final delivery', () => {
     expect(String(f.approvals[0]!.reason)).toMatch(/retry|重试/u)
     for (const call of f.calls) {
       expect(call.argv.at(-1)).toBe('--json')
-      expect(call.options?.env).toMatchObject({ COMPRESS_IMAGES: 'false', WECHAT_APPID: 'wx-account', WECHAT_SECRET: 'account-secret', WECHAT_ACCOUNT: '', WECHAT_PROXY_URL: '' })
-      expect(call.options?.cwd).toBe(call.options?.env?.HOME)
-      expect(call.options?.cwd).not.toBe(f.workspace)
+      expect(call.options?.env).toEqual({ COMPRESS_IMAGES: 'false' })
     }
     const final = await readFile(join(f.workspace, proof.path))
     expect(final).toEqual(Buffer.from(f.html.toString('utf8').replace('src="images/body.png"', 'src="https://mmbiz.qpic.cn/body.png"')))
@@ -312,10 +305,27 @@ describe('creator exact final delivery', () => {
     expect(f.calls).toHaveLength(2)
   })
 
+  it('passes the selected CLI account to uploads and draft creation', async () => {
+    const f = await fixture()
+    f.control.accountName = 'editorial'
+    const proof = await f.delivery.prepare(f.args, f.exec)
+    await f.delivery.createDraftFinal(f.finalArgs(proof), f.exec)
+    for (const call of f.calls) expect(call.argv.slice(2)).toEqual(['--wechat-account', 'editorial', '--json'])
+  })
+
+  it('keeps an ambiguous write blocked when the CLI times out', async () => {
+    const f = await fixture()
+    const proof = await f.delivery.prepare(f.args, f.exec)
+    f.control.respond = () => { throw new Error('CLI command timed out') }
+    await expect(f.delivery.createDraftFinal(f.finalArgs(proof), f.exec)).rejects.toThrow('结果未知')
+    await expect(f.delivery.createDraftFinal(f.finalArgs(proof), f.exec)).rejects.toThrow('结果未知')
+    expect(f.calls.filter(call => call.argv[0] === 'create_draft')).toHaveLength(1)
+  })
+
   it('rejects account changes after preparation and expired review proofs', async () => {
     const f = await fixture(); const proof = await f.delivery.prepare(f.args, f.exec)
     f.control.account = 'other-account'
-    await expect(f.delivery.createDraftFinal(f.finalArgs(proof), f.exec)).rejects.toThrow(/account|账户/u)
+    await expect(f.delivery.createDraftFinal(f.finalArgs(proof), f.exec)).rejects.toThrow(/WECHAT_ACCOUNT_CHANGED/u)
     expect(f.calls).toHaveLength(2)
     f.control.clock = new Date(now.getTime() + 700_000)
     await expect(f.delivery.exportFinal({ ...f.finalArgs(proof), destinationPath: join(f.workspace, 'no.html') }, f.exec)).rejects.toThrow()

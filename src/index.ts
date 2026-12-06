@@ -32,7 +32,7 @@ export { Config } from './config.ts'
 export const name = 'dsh-md2wechat'
 
 /** DSH services required before the plugin can activate. */
-export const inject = ['tools', 'subprocess', 'fs', 'approval', 'credentials', 'jobs', 'systemPrompt', 'sandboxPolicy'] as const
+export const inject = ['tools', 'subprocess', 'fs', 'approval', 'jobs', 'systemPrompt', 'sandboxPolicy'] as const
 
 const SAFE_AUDIT_MESSAGES = new Set([
   'article preview operation history could not be recorded',
@@ -75,9 +75,6 @@ export async function apply(ctx: Context, input: PluginConfig): Promise<void> {
   const previewDependencies = {
     gateway,
     store,
-    layoutBaseUrl: config.layoutBaseUrl,
-    credentialRefs: config.credentialRefs,
-    credentials: ctx.credentials,
     approval: ctx.approval,
     previewTheme: config.previewTheme,
     previewFontSize: config.previewFontSize,
@@ -105,8 +102,6 @@ export async function apply(ctx: Context, input: PluginConfig): Promise<void> {
         gateway,
         store,
         state: imagePlanState,
-        credentialRefs: config.credentialRefs,
-        credentials: ctx.credentials,
         approval: ctx.approval,
         jobs: ctx.jobs,
         imageJobTimeoutMs: config.imageJobTimeoutMs,
@@ -144,6 +139,7 @@ function assertReadyProbe(name: 'version' | 'capabilities', response: CliEnvelop
 function workflowPrompt(writeEnabled: boolean, fallbackEnabled: boolean): string {
   const lines = [
     'Keep article creation in the current conversation. Write the article with the user, then call md2wechat_open_workspace with the complete markdown to show its article card. For an existing file, resolve sourcePath yourself; never ask the author to type paths, choose sessions or recover versions. The card opens preview and adjustments beside the conversation. The separate entry is article history, not the main writing flow. Theme, title, images and draft confirmation belong to this same article. Never ask the author to orchestrate a tool chain.',
+    'For setup, use md2wechat doctor and md2wechat config init if the CLI is not configured. Guide the user to fill their local CLI configuration without asking them to paste secret values in chat. Do not configure DSH credential references for md2wechat.',
     'Only propose changes for a pending workspace request. Never silently rewrite source files. Treat the displayed signed preview as the review boundary; after final material preparation, review that exact final HTML again.',
     'Legacy low-level tools are retained for explicit compatibility or diagnostics, not the default creator experience.',
   ]

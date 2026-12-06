@@ -1,5 +1,5 @@
 /** Finite browser-safe article failures; raw backend diagnostics never cross this boundary. */
-export type CreatorErrorCode = 'PREVIEW_TITLE_INVALID' | 'PREVIEW_AUTHOR_INVALID' | 'PREVIEW_DIGEST_INVALID' | 'PREVIEW_FAILED' | 'PREVIEW_RESPONSE_INVALID' | 'CLI_TIMEOUT' | 'OPERATION_CANCELLED' | 'CREDENTIALS_MISSING' | 'API_KEY_INVALID' | 'API_UNREACHABLE' | 'CLI_UNAVAILABLE' | 'LAYOUT_INVALID' | 'LAYOUT_LIMIT' | 'OPERATION_FAILED' | 'IMAGE_INVALID' | 'TITLE_INVALID' | 'IMPORT_INVALID' | 'IMPORT_IMAGES' | 'ARTICLE_NOT_FOUND' | 'RECOVERY_REQUIRED' | 'PERMISSION_DENIED' | 'SOURCE_CHANGED' | 'ARTIFACT_INVALID' | 'VERSION_CONFLICT' | 'HOST_UNAVAILABLE'
+export type CreatorErrorCode = 'PREVIEW_TITLE_INVALID' | 'PREVIEW_AUTHOR_INVALID' | 'PREVIEW_DIGEST_INVALID' | 'PREVIEW_FAILED' | 'PREVIEW_RESPONSE_INVALID' | 'CLI_TIMEOUT' | 'OPERATION_CANCELLED' | 'CREDENTIALS_MISSING' | 'WECHAT_CONFIG_REQUIRED' | 'IMAGE_CONFIG_REQUIRED' | 'WECHAT_ACCOUNT_CHANGED' | 'CLI_CONFIG_INVALID' | 'API_KEY_INVALID' | 'API_UNREACHABLE' | 'CLI_UNAVAILABLE' | 'LAYOUT_INVALID' | 'LAYOUT_LIMIT' | 'OPERATION_FAILED' | 'IMAGE_INVALID' | 'TITLE_INVALID' | 'IMPORT_INVALID' | 'IMPORT_IMAGES' | 'ARTICLE_NOT_FOUND' | 'RECOVERY_REQUIRED' | 'PERMISSION_DENIED' | 'SOURCE_CHANGED' | 'ARTIFACT_INVALID' | 'VERSION_CONFLICT' | 'HOST_UNAVAILABLE'
 export type CreatorRecoveryAction = 'open-source' | 'recover-revision' | 'check-permissions' | 'select-session' | 'continue' | 'import-new' | 'check-artifacts' | 'refresh' | 'retry'
 export interface CreatorErrorInfo { code: CreatorErrorCode; message: string; actions: CreatorRecoveryAction[] }
 
@@ -11,10 +11,14 @@ const failures: Record<CreatorErrorCode, { message: string; actions: readonly Cr
   PREVIEW_RESPONSE_INVALID: { message: '排版返回的结果未通过插件检查，不能显示为有效预览。原文未更改；请核对插件与 md2wechat 版本是否兼容。', actions: [] },
   CLI_TIMEOUT: { message: '等待 md2wechat 处理超时，暂未拿到结果。请检查网络和服务状态；涉及上传或草稿时，先核对公众号后台再决定是否重试。', actions: [] },
   OPERATION_CANCELLED: { message: '操作已取消或未获授权。请确认是否继续；若已经开始上传或保存草稿，先核对公众号后台，避免重复提交。', actions: [] },
-  CREDENTIALS_MISSING: { message: '无法读取此操作需要的凭据。请在 DSH 中检查排版密钥；上传和保存草稿还需要公众号 AppID 与 Secret。不要把密钥贴进对话。', actions: [] },
-  API_KEY_INVALID: { message: '排版服务拒绝了当前密钥。请检查密钥是否完整、有效，必要时联系服务提供方；修改文章内容不能解决此问题。', actions: [] },
+  CREDENTIALS_MISSING: { message: 'md2wechat 缺少排版密钥。请在 md2wechat 配置文件中填写 api.md2wechat_key。首次配置可运行 md2wechat config init，之后用 md2wechat doctor 检查。', actions: [] },
+  IMAGE_CONFIG_REQUIRED: { message: 'md2wechat 缺少生图服务密钥。请在 md2wechat 配置中补充图片服务的 API Key，再重新发起生图。', actions: [] },
+  WECHAT_CONFIG_REQUIRED: { message: 'md2wechat 没有可用的公众号账号。请配置公众号 AppID 和 Secret，再运行 md2wechat doctor 检查。', actions: [] },
+  WECHAT_ACCOUNT_CHANGED: { message: 'md2wechat 的当前公众号已变化。请核对目标账号，再重新准备草稿。', actions: [] },
+  CLI_CONFIG_INVALID: { message: 'md2wechat 配置无效或不完整。请运行 md2wechat doctor 检查排版、公众号配置，并核对这次操作所需的设置。', actions: [] },
+  API_KEY_INVALID: { message: '排版服务拒绝了当前密钥。请检查 md2wechat 配置中的排版密钥是否完整、有效，必要时联系服务提供方；修改文章内容不能解决此问题。', actions: [] },
   API_UNREACHABLE: { message: '无法连接排版密钥验证服务。请检查网络、代理和服务地址；这不代表密钥已被判定无效。', actions: [] },
-  CLI_UNAVAILABLE: { message: '无法取得 md2wechat 所需能力。请检查安装、可执行文件路径和版本兼容性；文章无需重写。', actions: [] },
+  CLI_UNAVAILABLE: { message: '无法取得 md2wechat 所需能力。请检查安装和版本。若 DSH 找不到程序，请将 MD2WECHAT_BINARY_PATH 指向 md2wechat 可执行文件，再重启 DSH。', actions: [] },
   LAYOUT_INVALID: { message: '高级排版模块未通过检查。请重新生成符合当前 md2wechat 模块规则的建议；尚未应用这次修改。', actions: [] },
   LAYOUT_LIMIT: { message: '应用后整篇文章将超过 8 个高级排版模块。请减少模块或替换已有模块；尚未应用这次修改。', actions: [] },
   OPERATION_FAILED: { message: '操作未完成，尚未确认具体原因。请保留这次会话记录用于排查；不要据此重新导入文章或重复上传、提交草稿。', actions: [] },
@@ -86,9 +90,15 @@ known('PREVIEW_RESPONSE_INVALID', ['文章检查未返回有效结果。'])
 known('VERSION_CONFLICT', ['请重新生成当前文章预览，再导出。', '预览已经变化，请重新审阅。', '最终预览已过期，请重新准备并审阅。', '本地预览已过期，请重新生成并审阅。'])
 
 /** Only documented codes are interpreted; provider prose, URLs and secrets are never displayed. */
-export function creatorCliError(response: { code: string }): Error {
-  const codes: Record<string, CreatorErrorCode> = { API_KEY_REQUIRED: 'CREDENTIALS_MISSING', API_KEY_INVALID: 'API_KEY_INVALID', API_KEY_VERIFY_FAILED: 'API_UNREACHABLE', PREVIEW_FAILED: 'PREVIEW_FAILED', PREVIEW_ACTION_REQUIRED: 'PREVIEW_RESPONSE_INVALID', LAYOUT_VALIDATE_HAS_ERRORS: 'LAYOUT_INVALID' }
-  return creatorRemoteError(undefined, codes[response.code] ?? 'OPERATION_FAILED')
+export function creatorCliError(response: { code: string; message?: string }): Error {
+  const codes: Record<string, CreatorErrorCode> = { API_KEY_REQUIRED: 'CREDENTIALS_MISSING', CONFIG_INVALID: 'CLI_CONFIG_INVALID', CONFIG_LOAD_FAILED: 'CLI_CONFIG_INVALID', WECHAT_ACCOUNT_CHANGED: 'WECHAT_ACCOUNT_CHANGED', API_KEY_INVALID: 'API_KEY_INVALID', API_KEY_VERIFY_FAILED: 'API_UNREACHABLE', PREVIEW_FAILED: 'PREVIEW_FAILED', PREVIEW_ACTION_REQUIRED: 'PREVIEW_RESPONSE_INVALID', LAYOUT_VALIDATE_HAS_ERRORS: 'LAYOUT_INVALID' }
+  if (response.code === 'CONFIG_INVALID' && response.message?.startsWith('配置错误 [ImageAPIKey]:')) {
+    return creatorRemoteError(undefined, 'IMAGE_CONFIG_REQUIRED')
+  }
+  if (response.code === 'PREVIEW_FAILED' && response.message === 'MISSING_API_KEY: API key is required for API mode') {
+    return creatorRemoteError(undefined, 'CREDENTIALS_MISSING')
+  }
+  return creatorRemoteError(undefined, Object.hasOwn(codes, response.code) ? codes[response.code]! : 'OPERATION_FAILED')
 }
 export function knownCreatorFailure(error: unknown): boolean { return marker(error) !== undefined || messages.has(field(error, 'message') ?? '') || systemCodes.has(field(error, 'code') ?? '') }
 const systemCodes = new Map<string, CreatorErrorCode>([
