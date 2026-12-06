@@ -11,7 +11,7 @@
 
 [功能介绍](#功能介绍) · [安装](#安装) · [开始创作](#开始创作) · [配置](#配置) · [常见问题](#常见问题)
 
-> 当前预发布版为 **2.0.0-rc.6**，可从 [发布页](https://github.com/geekjourneyx/dsh-md2wechat/releases/tag/v2.0.0-rc.6) 下载。历史 v1.0.0 是更早的工具流程，使用不同的宿主版本。
+> 当前预发布版为 **2.0.0-rc.7**，可从 [发布页](https://github.com/geekjourneyx/dsh-md2wechat/releases/tag/v2.0.0-rc.7) 下载。历史 v1.0.0 是更早的工具流程，使用不同的宿主版本。
 
 ## 功能介绍
 
@@ -76,9 +76,9 @@ md2wechat capabilities --json
 
 ### 安装插件
 
-**DSH `0.2.2-rc.5` 用户：** 需要 `2.0.0-rc.6` 安装包；旧版插件未声明支持此宿主，仅重装旧包不会解决版本拦截。也可使用下面的源码安装方式。
+**DSH `0.2.2-rc.5` 用户：** 请安装 `2.0.0-rc.7`。从 rc.6 起支持此宿主，rc.5 及更早的插件需升级。也可使用下面的源码安装方式。
 
-从 [v2.0.0-rc.6 发布页](https://github.com/geekjourneyx/dsh-md2wechat/releases/tag/v2.0.0-rc.6) 下载 `geekjourneyx-dsh-md2wechat-2.0.0-rc.6.tgz` 和 `SHA256SUMS`，放在同一目录，先校验：
+从 [v2.0.0-rc.7 发布页](https://github.com/geekjourneyx/dsh-md2wechat/releases/tag/v2.0.0-rc.7) 下载 `geekjourneyx-dsh-md2wechat-2.0.0-rc.7.tgz` 和 `SHA256SUMS`，放在同一目录，先校验：
 
 ```sh
 sha256sum --check SHA256SUMS
@@ -93,7 +93,7 @@ shasum -a 256 --check SHA256SUMS
 确认校验成功后，在该目录安装：
 
 ```sh
-dsh plugin --profile web add ./geekjourneyx-dsh-md2wechat-2.0.0-rc.6.tgz
+dsh plugin --profile web add ./geekjourneyx-dsh-md2wechat-2.0.0-rc.7.tgz
 ```
 
 使用发布包不需要克隆或构建本仓库。插件通过 GitHub 发布包分发，不是通过 npm 安装；前面的 npm 命令安装的是 md2wechat CLI。
@@ -114,14 +114,14 @@ dsh plugin --profile web why @geekjourneyx/dsh-md2wechat
 dsh --profile web --dump-config
 ```
 
-确认安装的插件版本是 `2.0.0-rc.6`，然后重启对应配置的 DSH，让宿主和网页客户端加载同一版本。CLI 缺失或不兼容时，插件会停止启用并提示原因。在 md2wechat 中完成配置后，即可打开文章生成预览。
+确认安装的插件版本是 `2.0.0-rc.7`，然后重启对应配置的 DSH，让宿主和网页客户端加载同一版本。CLI 缺失或不兼容时，插件会停止启用并提示原因。在 md2wechat 中完成配置后，即可打开文章生成预览。
 
 ### 交给助手安装
 
 把下面这段发给助手：
 
 ```text
-请阅读 https://github.com/geekjourneyx/dsh-md2wechat 的 README，按「安装」章节安装 2.0.0-rc.6 预发布版。
+请阅读 https://github.com/geekjourneyx/dsh-md2wechat 的 README，按「安装」章节安装 2.0.0-rc.7 预发布版。
 先检查环境；尚未安装 md2wechat CLI 时，执行 npm install -g @geekjourneyx/md2wechat，已有兼容版本则继续使用。
 不要强制安装不兼容版本，不要配置或读取密钥。完成后告诉我实际看到的插件版本和 md2wechat 版本。
 ```
@@ -136,7 +136,7 @@ git clone https://github.com/geekjourneyx/dsh-md2wechat.git
 cd dsh-md2wechat
 pnpm install --frozen-lockfile
 pnpm pack --pack-destination ./dist
-dsh plugin --profile web add ./dist/geekjourneyx-dsh-md2wechat-2.0.0-rc.6.tgz
+dsh plugin --profile web add ./dist/geekjourneyx-dsh-md2wechat-2.0.0-rc.7.tgz
 ```
 
 这里打包的是当前源码，文件名中的版本取自 `package.json`。

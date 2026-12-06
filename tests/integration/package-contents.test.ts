@@ -93,7 +93,8 @@ describe('packed plugin artifact', () => {
       expect(image.byteLength).toBeLessThan(1_000_000)
     }
     expect(changelog.match(/^## 1\.0\.0\b/gmu)).toHaveLength(1)
-    expect(changelog.match(/^## \d/gmu)).toHaveLength(7)
+    expect(changelog.match(/^## \d/gmu)).toHaveLength(8)
+    expect(changelog).toContain('## 2.0.0-rc.7 - 2026-12-06')
     expect(changelog).toContain('## 2.0.0-rc.6 - 2026-11-30')
     expect(license.trimStart().startsWith('GNU AFFERO GENERAL PUBLIC LICENSE\n')).toBe(true)
     expect(license).toContain('Version 3, 19 November 2007')
