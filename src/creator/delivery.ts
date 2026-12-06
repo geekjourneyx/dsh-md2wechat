@@ -5,7 +5,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { CliEnvelope } from '../cli/protocol.ts'
 import { probeCliVersion } from '../cli/gateway.ts'
 import type { CliGateway } from '../cli/gateway.ts'
-import { accountFlags, assertWechatAccount, assertWechatConfigured, currentWechatAccount } from '../cli/account.ts'
+import { accountFlags, assertWechatAccount, assertWechatConfigured, currentWechatAccount, isWechatKeyRefusal } from '../cli/account.ts'
 import type { WechatAccount } from '../cli/account.ts'
 import { creatorCliError } from './errors.ts'
 import type { ArtifactReadAuthorization, ArtifactStore } from '../workspace/artifact-store.ts'
@@ -185,6 +185,11 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
         signal, env: { COMPRESS_IMAGES: 'false' },
         beforeSpawn: async spawnSignal => { await image.authorization.beforeSpawn(spawnSignal); await assertWechatAccount(deps.gateway, resolved, spawnSignal); starting = true; await deps.state.start(deps.store, operationId, spawnSignal) },
       })
+      if (starting && isWechatKeyRefusal(response)) {
+        await deps.state.releaseRejected(deps.store, operationId)
+        starting = false
+        throw creatorCliError(response)
+      }
       const uploaded = projectUpload(response)
       const record: UploadRecord = { schemaVersion: 1, operationId, accountDigest, sha256: image.sha256, byteSize: image.byteSize, contentType: image.contentType, ...uploaded }
       const bytes = encodeCanonical(record); const digest = sha256(bytes)
@@ -258,7 +263,7 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
       if (!isAbsolute(args.destinationPath) || args.destinationPath.length > 4096 || containsControl(args.destinationPath)) throw new Error('请输入有效的绝对导出路径。')
       const before = await currentLocalProof(args, exec.signal)
       const copy = await deps.store.authorizeCopyOut(before.saved.finalPath, args.proof.sha256, args.destinationPath, exec.signal)
-      await approve(exec, 'md2wechat_export', `Write the exact reviewed portable HTML, including its embedded local images, to ${args.destinationPath}. Existing content at this destination may be replaced.`)
+      await approve(exec, 'md2wechat_export', `将已审阅的 HTML 和内嵌图片保存到 ${args.destinationPath}。同名文件可能被覆盖。`)
       const verified = await currentLocalProof(args, exec.signal)
       await verifyPreview(verified.current, args.theme, exec.signal)
       for (const image of verified.current.prepared.localImages) await image.authorization.beforeSpawn(exec.signal)
@@ -273,8 +278,8 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
       // Validate exact source inventory before any upload or credential request.
       finalize(before.html, before.receipt, new Map(before.receipt.assets.filter(asset => asset.kind === 'local').map(asset => [asset.path, 'https://mmbiz.qpic.cn/validation'])))
       const resolved = await currentWechatAccount(deps.gateway, exec.signal)
-      await assertWechatConfigured(deps.gateway, exec.signal)
-      await approve(exec, 'md2wechat_prepare_delivery', `Upload the selected cover and ${before.prepared.localImages.length} current body image(s) to the WeChat material library for ${resolved.appid}, then prepare the final HTML for review. Unselected candidates are not uploaded. The CLI may internally retry each upload up to 3 times; uncertain outcomes will not be automatically reissued.`)
+      await assertWechatConfigured(deps.gateway, resolved, exec.signal)
+      await approve(exec, 'md2wechat_prepare_delivery', `将选中的封面和 ${before.prepared.localImages.length} 张正文图片上传到公众号（AppID ${resolved.appid}）的素材库，生成最终预览。未选中的图片不会上传。每张图片最多由 md2wechat 重试 3 次，结果不确定时插件会暂停重试。`)
       const current = await inputs(args.revision, args.previewReceiptId, exec.signal)
       if (current.prepared.contentId !== before.prepared.contentId) throw new Error('正文已经变化，请重新准备交付。')
       await verifyPreview(current, args.theme, exec.signal)
@@ -306,7 +311,7 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
       if (!isAbsolute(args.destinationPath) || args.destinationPath.length > 4096 || containsControl(args.destinationPath)) throw new Error('请输入有效的绝对导出路径。')
       const before = await currentProof(args, exec.signal)
       const copy = await deps.store.authorizeCopyOut(before.saved.finalPath, args.proof.sha256, args.destinationPath, exec.signal)
-      await approve(exec, 'md2wechat_export', `Write the exact reviewed final HTML locally to ${args.destinationPath}. Existing content at this destination may be replaced.`)
+      await approve(exec, 'md2wechat_export', `将已审阅的最终 HTML 保存到 ${args.destinationPath}。同名文件可能被覆盖。`)
       const verified = await currentProof(args, exec.signal)
       await verifyPreview(verified.current, args.theme, exec.signal)
       await copy.commitVerified(verified.bytes, exec.signal)
@@ -330,8 +335,8 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
       }
       const resolved = await currentWechatAccount(deps.gateway, exec.signal)
       const verified = await authenticate(args, exec.signal, resolved)
-      await assertWechatConfigured(deps.gateway, exec.signal)
-      await approve(exec, 'md2wechat_create_draft', `Create one unpublished WeChat draft titled ${saved.receipt.metadata.title} for WeChat account ${resolved.appid}, with the selected cover and exact final HTML already shown for review. This does not publish or mass-send.`)
+      await assertWechatConfigured(deps.gateway, resolved, exec.signal)
+      await approve(exec, 'md2wechat_create_draft', `将已审阅的《${saved.receipt.metadata.title}》和选定的封面保存到公众号（AppID ${resolved.appid}）的草稿箱。不会发布或群发。`)
       const article: Record<string, unknown> = { title: saved.receipt.metadata.title, content: decoder.decode(verified.bytes), thumb_media_id: saved.coverUpload.record.mediaId, show_cover_pic: 1 }
       if (saved.receipt.metadata.author) article.author = saved.receipt.metadata.author
       if (saved.receipt.metadata.digest) article.digest = saved.receipt.metadata.digest
@@ -346,6 +351,11 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
           signal: exec.signal,
           beforeSpawn: async spawnSignal => { await authenticate(args, spawnSignal, resolved); await authorization.beforeSpawn(spawnSignal); await assertWechatAccount(deps.gateway, resolved, spawnSignal); starting = true; await deps.state.start(deps.store, operationId, spawnSignal) },
         })
+        if (starting && isWechatKeyRefusal(response)) {
+          await deps.state.releaseRejected(deps.store, operationId)
+          starting = false
+          throw creatorCliError(response)
+        }
         const result = projectDraft(response)
         const resultBytes = encodeCanonical({ schemaVersion: 1, operationId, deliveryId: args.proof.id, accountDigest: saved.accountDigest, requestSha256: sha256(request), ...result })
         await publish(deps.store, resultPath, resultBytes, exec.signal)

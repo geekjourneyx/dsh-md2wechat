@@ -1,4 +1,4 @@
-import { accountFlags, assertWechatAccount, assertWechatConfigured, currentWechatAccount } from '../cli/account.ts'
+import { accountFlags, assertWechatAccount, assertWechatConfigured, currentWechatAccount, isWechatKeyRefusal } from '../cli/account.ts'
 import { creatorCliError, knownCreatorFailure } from '../creator/errors.ts'
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
@@ -67,7 +67,7 @@ export function createDraftOperation(dependencies: DraftToolDependencies) {
         if (authority.status === 'started') throw new SafeDraftError('draft outcome unknown; automatic retry is permanently blocked')
         if (exec.agent === undefined) throw new SafeDraftError('WeChat draft creation requires an active agent')
         const account = await currentWechatAccount(dependencies.gateway, exec.signal)
-        await assertWechatConfigured(dependencies.gateway, exec.signal)
+        await assertWechatConfigured(dependencies.gateway, account, exec.signal)
         const approval = await dependencies.approval.request({ agent: exec.agent, toolName: TOOL_NAME, callId: exec.callId, reason: `Create one unpublished WeChat draft for ${account.appid} using already-uploaded body images and cover; this does not mass-send or publish.`, signal: exec.signal })
         assertApproved(approval)
         const currentInputs = await preparePreviewInputs(dependencies.store, args.manifestPath, exec.signal)
@@ -88,6 +88,10 @@ export function createDraftOperation(dependencies: DraftToolDependencies) {
             await dependencies.state.start(dependencies.store, prepared.operationId, signal)
           },
         })
+        if (isWechatKeyRefusal(response)) {
+          await dependencies.state.releaseRejected(dependencies.store, prepared.operationId)
+          throw creatorCliError(response)
+        }
         if (!response.success && response.code === 'CONFIG_INVALID') throw creatorCliError(response)
         const projected = projectDraftResponse(response)
         const resultRecord = encodeCanonical({ schemaVersion: 1, operationId: prepared.operationId, revisionId: prepared.prepared.current.revision.id, previewReceiptId: prepared.receipt.id, requestPath: prepared.requestPath, requestSha256: sha256(prepared.request), draftId: projected.draftId, ...(projected.draftUrl === undefined ? {} : { draftUrl: projected.draftUrl }), pluginVersion: PLUGIN_VERSION, cliVersion: prepared.receipt.cliVersion, createdAt: validNow(dependencies.now).toISOString() })

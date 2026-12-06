@@ -1,5 +1,5 @@
 /** Finite browser-safe article failures; raw backend diagnostics never cross this boundary. */
-export type CreatorErrorCode = 'PREVIEW_TITLE_INVALID' | 'PREVIEW_AUTHOR_INVALID' | 'PREVIEW_DIGEST_INVALID' | 'PREVIEW_FAILED' | 'PREVIEW_RESPONSE_INVALID' | 'CLI_TIMEOUT' | 'OPERATION_CANCELLED' | 'CREDENTIALS_MISSING' | 'WECHAT_CONFIG_REQUIRED' | 'IMAGE_CONFIG_REQUIRED' | 'WECHAT_ACCOUNT_CHANGED' | 'CLI_CONFIG_INVALID' | 'API_KEY_INVALID' | 'API_UNREACHABLE' | 'CLI_UNAVAILABLE' | 'LAYOUT_INVALID' | 'LAYOUT_LIMIT' | 'OPERATION_FAILED' | 'IMAGE_INVALID' | 'TITLE_INVALID' | 'IMPORT_INVALID' | 'IMPORT_IMAGES' | 'ARTICLE_NOT_FOUND' | 'RECOVERY_REQUIRED' | 'PERMISSION_DENIED' | 'SOURCE_CHANGED' | 'ARTIFACT_INVALID' | 'VERSION_CONFLICT' | 'HOST_UNAVAILABLE'
+export type CreatorErrorCode = 'PREVIEW_TITLE_INVALID' | 'PREVIEW_AUTHOR_INVALID' | 'PREVIEW_DIGEST_INVALID' | 'PREVIEW_FAILED' | 'PREVIEW_CONNECTION_FAILED' | 'PREVIEW_RESPONSE_INVALID' | 'CLI_TIMEOUT' | 'OPERATION_CANCELLED' | 'CREDENTIALS_MISSING' | 'WECHAT_CONFIG_REQUIRED' | 'IMAGE_CONFIG_REQUIRED' | 'WECHAT_ACCOUNT_CHANGED' | 'CLI_CONFIG_INVALID' | 'API_KEY_INVALID' | 'API_UNREACHABLE' | 'CLI_UNAVAILABLE' | 'LAYOUT_INVALID' | 'LAYOUT_LIMIT' | 'OPERATION_FAILED' | 'IMAGE_INVALID' | 'TITLE_INVALID' | 'IMPORT_INVALID' | 'IMPORT_IMAGES' | 'ARTICLE_NOT_FOUND' | 'RECOVERY_REQUIRED' | 'PERMISSION_DENIED' | 'SOURCE_CHANGED' | 'ARTIFACT_INVALID' | 'VERSION_CONFLICT' | 'HOST_UNAVAILABLE'
 export type CreatorRecoveryAction = 'open-source' | 'recover-revision' | 'check-permissions' | 'select-session' | 'continue' | 'import-new' | 'check-artifacts' | 'refresh' | 'retry'
 export interface CreatorErrorInfo { code: CreatorErrorCode; message: string; actions: CreatorRecoveryAction[] }
 
@@ -7,6 +7,7 @@ const failures: Record<CreatorErrorCode, { message: string; actions: readonly Cr
   PREVIEW_TITLE_INVALID: { message: '文章标题超过 32 个字符，当前插件无法显示这份预览。请点击「编辑标题」缩短标题后重新预览；原文未更改。', actions: [] },
   PREVIEW_AUTHOR_INVALID: { message: '文章作者超过 16 个字符，当前插件无法显示这份预览。请缩短文章头部的作者信息后重新预览；原文未更改。', actions: [] },
   PREVIEW_DIGEST_INVALID: { message: '文章摘要超过 128 个字符，当前插件无法显示这份预览。请缩短文章头部的摘要后重新预览；原文未更改。', actions: [] },
+  PREVIEW_CONNECTION_FAILED: { message: '未能连接排版服务。请检查网络、代理和 md2wechat 的排版服务地址，再重新预览。原文未更改。', actions: [] },
   PREVIEW_FAILED: { message: '预览未完成，尚未确认具体原因。原文未更改；请保留这次会话记录用于排查，不必反复修改配置。', actions: [] },
   PREVIEW_RESPONSE_INVALID: { message: '排版返回的结果未通过插件检查，不能显示为有效预览。原文未更改；请核对插件与 md2wechat 版本是否兼容。', actions: [] },
   CLI_TIMEOUT: { message: '等待 md2wechat 处理超时，暂未拿到结果。请检查网络和服务状态；涉及上传或草稿时，先核对公众号后台再决定是否重试。', actions: [] },
@@ -94,6 +95,9 @@ export function creatorCliError(response: { code: string; message?: string }): E
   const codes: Record<string, CreatorErrorCode> = { API_KEY_REQUIRED: 'CREDENTIALS_MISSING', CONFIG_INVALID: 'CLI_CONFIG_INVALID', CONFIG_LOAD_FAILED: 'CLI_CONFIG_INVALID', WECHAT_ACCOUNT_CHANGED: 'WECHAT_ACCOUNT_CHANGED', API_KEY_INVALID: 'API_KEY_INVALID', API_KEY_VERIFY_FAILED: 'API_UNREACHABLE', PREVIEW_FAILED: 'PREVIEW_FAILED', PREVIEW_ACTION_REQUIRED: 'PREVIEW_RESPONSE_INVALID', LAYOUT_VALIDATE_HAS_ERRORS: 'LAYOUT_INVALID' }
   if (response.code === 'CONFIG_INVALID' && response.message?.startsWith('配置错误 [ImageAPIKey]:')) {
     return creatorRemoteError(undefined, 'IMAGE_CONFIG_REQUIRED')
+  }
+  if (response.code === 'PREVIEW_FAILED' && response.message?.startsWith('API call failed: send request:')) {
+    return creatorRemoteError(undefined, 'PREVIEW_CONNECTION_FAILED')
   }
   if (response.code === 'PREVIEW_FAILED' && response.message === 'MISSING_API_KEY: API key is required for API mode') {
     return creatorRemoteError(undefined, 'CREDENTIALS_MISSING')

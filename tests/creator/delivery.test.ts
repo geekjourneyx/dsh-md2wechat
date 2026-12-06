@@ -71,6 +71,7 @@ async function fixture(localOnly = false, bodyBytes = png, onlineSource?: string
   const resolved: string[] = []
   const control: {
     approval: 'allowed-once' | 'rejected'; account: string; accountName?: string; clock: Date; previewKey: string
+    missingKey?: boolean
     beforeApproval?: () => Promise<void>
     respond?: (argv: readonly string[], index: number) => CliEnvelope
   } = { approval: 'allowed-once', account: 'wx-account', clock: new Date(now.getTime() + 1000), previewKey: 'preview-key' }
@@ -78,7 +79,7 @@ async function fixture(localOnly = false, bodyBytes = png, onlineSource?: string
     resolve: async () => '/fixture/md2wechat',
     async run(argv: readonly string[], options?: CliRunOptions) {
       await options?.beforeSpawn?.(options.signal ?? signal)
-      if (argv[0] === 'doctor') return success({ checks: [{ id: 'wechat.config', status: 'pass' }] })
+      if (argv[0] === 'doctor') return success({ checks: [{ id: 'wechat.config', status: 'pass' }, ...(control.missingKey ? [{ id: 'api.config', status: 'fail', message: 'missing API conversion configuration: MD2WECHAT_API_KEY' }] : [])] })
       if (argv[0] === 'config') return success({ current: localOnly ? null : { appid: control.account, name: control.accountName ?? '' } })
       const request = argv[0] === 'create_draft' ? JSON.parse(await readFile(argv[1]!, 'utf8')) : undefined
       calls.push({ argv, ...(options ? { options } : {}), ...(request ? { request } : {}) })
@@ -256,6 +257,44 @@ describe('creator exact final delivery', () => {
     f.control.beforeApproval = async () => { await writeFile(f.store.resolve(f.cover.path), png) }
     await expect(f.delivery.prepare(f.args, f.exec)).rejects.toThrow()
     expect(f.calls).toEqual([])
+  })
+
+  it('warns before approval when a named account lacks its key, then accepts the same preview', async () => {
+    const f = await fixture()
+    f.control.accountName = 'editorial'
+    f.control.missingKey = true
+    await expect(f.delivery.prepare(f.args, f.exec)).rejects.toThrow(/缺少排版密钥/u)
+    expect(f.approvals).toHaveLength(0)
+    expect(f.calls).toHaveLength(0)
+    f.control.missingKey = false
+    await f.delivery.prepare(f.args, f.exec)
+    expect(f.calls).toHaveLength(2)
+  })
+
+  it.each(['API_KEY_REQUIRED', 'API_KEY_INVALID', 'API_KEY_VERIFY_FAILED'])('allows manual upload and draft retry after %s', async code => {
+    const f = await fixture()
+    f.control.accountName = 'editorial'
+    const refuse = (): CliEnvelope => ({ success: false, code, message: 'private detail', schema_version: 'v1', status: 'failed', retryable: false })
+    f.control.respond = refuse
+    await expect(f.delivery.prepare(f.args, f.exec)).rejects.toThrow(/密钥|验证服务/u)
+    expect(f.calls).toHaveLength(1)
+    delete f.control.respond
+    const proof = await f.delivery.prepare(f.args, f.exec)
+    f.control.respond = refuse
+    await expect(f.delivery.createDraftFinal(f.finalArgs(proof), f.exec)).rejects.toThrow(/密钥|验证服务/u)
+    expect(f.calls).toHaveLength(4)
+    delete f.control.respond
+    await expect(f.delivery.createDraftFinal(f.finalArgs(proof), f.exec)).resolves.toMatchObject({ draftId: 'draft-one' })
+    expect(f.calls).toHaveLength(5)
+  })
+
+  it('keeps an ambiguous key error with a possible upload result blocked', async () => {
+    const f = await fixture()
+    f.control.respond = () => ({ ...success({ media_id: 'possibly-uploaded' }), success: false, status: 'failed', code: 'API_KEY_INVALID' })
+    await expect(f.delivery.prepare(f.args, f.exec)).rejects.toThrow(/未知/u)
+    delete f.control.respond
+    await expect(f.delivery.prepare(f.args, f.exec)).rejects.toThrow(/未知/u)
+    expect(f.calls).toHaveLength(1)
   })
 
   it('blocks uncertain upload retries durably, even through a new prepare call', async () => {

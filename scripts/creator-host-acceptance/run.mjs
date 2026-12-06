@@ -96,7 +96,12 @@ try{
   await action({type:'refresh-preview'});assert.equal(view.preview.status,'ready',JSON.stringify(view));
   assert.equal(view.preview.assets.length,0,'portable preview should not require external local assets');const portableBytes=await readFile(join(workspace,view.preview.path));assert.ok(portableBytes.toString().includes('data:image/png;base64,'),'local preview image is not portable');
   await action({type:'review-current',publicationTitle:view.publicationTitle,previewPath:view.preview.path,previewSha256:view.preview.sha256});await action({type:'export-html',destination:'exports/local-portable.html'});assert.deepEqual(await readFile(join(workspace,'exports/local-portable.html')),portableBytes);assert.equal((await readFile(bridgeLog,'utf8')).trim(),'','local export unexpectedly uploaded assets');report.checks.localImageExportPortableWithoutUpload=true;
-  await action({type:'prepare-delivery'});assert.equal(view.preparedForDraft,true);assert.equal(view.reviewed,false);
+  await writeFile(cliConfig,cliConfigText.replace('  md2wechat_key: fixture-local-key\n',''));
+  const refused=await rpc('md2wechat/dispatch',{...identity,version:view.version,action:{type:'prepare-delivery'}});
+  assert.equal(refused.ok,false);assert.match(JSON.stringify(refused),/缺少排版密钥/u);
+  assert.equal((await readFile(bridgeLog,'utf8')).trim(),'','missing key must not upload images');
+  await writeFile(cliConfig,cliConfigText);
+  await action({type:'prepare-delivery'});assert.equal(view.preparedForDraft,true);assert.equal(view.reviewed,false);report.checks.missingKeyDeliveryRecovery=true;
   const finalBytes=await readFile(join(workspace,view.preview.path));assert.equal(sha(finalBytes),view.preview.sha256);
   await action({type:'review-current',publicationTitle:view.publicationTitle,previewPath:view.preview.path,previewSha256:view.preview.sha256});await action({type:'export-html',destination:'exports/final.html'});
   assert.deepEqual(await readFile(join(workspace,'exports/final.html')),finalBytes);

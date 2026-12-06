@@ -117,7 +117,7 @@ export function createGenerateImagesOperation({
     }
     if (exec.agent === undefined) throw new SafeGenerateImagesError('fallback image generation requires an active agent')
     const account = await currentWechatAccount(gateway, exec.signal)
-    await assertWechatConfigured(gateway, exec.signal)
+    await assertWechatConfigured(gateway, account, exec.signal)
     const outcome = await approval.request({
       agent: exec.agent,
       toolName: TOOL_NAME,

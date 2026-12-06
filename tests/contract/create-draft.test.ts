@@ -229,6 +229,16 @@ describe('md2wechat_create_draft', () => {
     gateway.response = mutate(gateway.response) as CliEnvelope; const args = { manifestPath, previewReceiptId: receiptId, planPaths }; await expect(createDraftTool(deps()).execute(args, exec())).rejects.toThrow('failed'); expect(String(await createDraftTool(deps()).execute(args, exec()).catch(error => error))).toContain('outcome unknown'); expect(gateway.calls).toHaveLength(1)
   })
 
+  it('allows a new approved attempt after an explicit key refusal', async () => {
+    const args = { manifestPath, previewReceiptId: receiptId, planPaths }
+    const ready = gateway.response
+    gateway.response = { success: false, code: 'API_KEY_REQUIRED', message: 'private', schema_version: 'v1', status: 'failed', retryable: false }
+    await expect(createDraftTool(deps()).execute(args, exec())).rejects.toThrow(/缺少排版密钥/u)
+    gateway.response = ready
+    await createDraftTool(deps()).execute(args, exec())
+    expect(gateway.calls).toHaveLength(2)
+  })
+
   it.each(['spawn failure', 'timeout', 'process teardown uncertain'] as const)('blocks retry after %s once started', async reason => {
     gateway.failure = new Error(`${reason} ${previewKey}`); const args = { manifestPath, previewReceiptId: receiptId, planPaths }; await expect(createDraftTool(deps()).execute(args, exec())).rejects.toThrow('failed'); await expect(createDraftTool(deps()).execute(args, exec())).rejects.toThrow('outcome unknown'); expect(gateway.calls).toHaveLength(1)
   })

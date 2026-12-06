@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, realpath, rmdir } from 'node:fs/promises'
 import { platform, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import type { ArtifactStore } from './artifact-store.ts'
@@ -32,6 +32,7 @@ export class DraftStateStore {
     const entries = await readdir(root, { withFileTypes: true })
     if (entries.some(entry => !entry.isDirectory() || entry.isSymbolicLink())) throw new Error('draft authority contains a file or link')
     const names = entries.map(entry => entry.name).sort()
+    if (names.length === 0) return { status: 'absent' }
     if (names.length === 1 && names[0] === 'started') {
       await validatePrivateDirectory(join(root, 'started'))
       if ((await readdir(join(root, 'started'))).length !== 0) throw new Error('draft started authority must be empty')
@@ -64,6 +65,15 @@ export class DraftStateStore {
     await syncDirectory(root)
     const state = await this.inspect(store, operationId, signal)
     if (state.status !== 'started') throw new Error('draft started authority could not be verified')
+  }
+
+  /** Only the caller that started this attempt may release it after a verified pre-write refusal. */
+  async releaseRejected(store: ArtifactStore, operationId: string): Promise<void> {
+    const workspaceId = await this.initialize(store, false)
+    if ((await this.inspect(store, operationId)).status !== 'started') throw new Error('expected a pending draft operation')
+    const root = join(this.stateDir, 'draft-operations', workspaceId, operationId)
+    await rmdir(join(root, 'started'))
+    await syncDirectory(root)
   }
 
   /** Record the one exact immutable result digest after workspace publication. */
