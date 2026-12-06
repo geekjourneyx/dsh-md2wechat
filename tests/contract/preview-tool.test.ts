@@ -9,7 +9,7 @@ import { createPreviewTool, createPreviewOperation, preparePreviewInputs } from 
 import { ArtifactStore } from '../../src/workspace/artifact-store.ts'
 import { computeArticleRevision } from '../../src/workspace/revision.ts'
 import type { ArticleManifest } from '../../src/workspace/revision.ts'
-import { validateCurrentPreview } from '../../src/workspace/preview.ts'
+import { previewSigningKey, validateCurrentPreview } from '../../src/workspace/preview.ts'
 
 interface TestTarget { targetKey: string; displayPath: string }
 const encoder = new TextEncoder()
@@ -168,7 +168,6 @@ describe('md2wechat_preview', () => {
   let articlePath: string
   let imagePath: string
   let approvalRequests: Array<Record<string, unknown>>
-  let resolvedReferences: string[]
   let approvalOutcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
   const credentialReference = 'MD2WECHAT_API_KEY'
   const credentialValue = 'top-secret-preview-key'
@@ -182,7 +181,6 @@ describe('md2wechat_preview', () => {
     store = new ArtifactStore(fs as never, workspace, '.dsh/md2wechat')
     await installArticle('# Fixture\n\n![hero](images/hero.png)\n', { 'images/hero.png': Uint8Array.from([137, 80, 78, 71]) })
     approvalRequests = []
-    resolvedReferences = []
     approvalOutcome = 'allowed-once'
   })
 
@@ -249,14 +247,6 @@ describe('md2wechat_preview', () => {
     return {
       gateway,
       store: selectedStore,
-      layoutBaseUrl: 'https://www.md2wechat.cn',
-      credentialRefs: { MD2WECHAT_API_KEY: credentialReference },
-      credentials: {
-        resolve(reference: string) {
-          resolvedReferences.push(reference)
-          return Promise.resolve({ value: credentialValue, source: 'test' })
-        },
-      },
       approval: {
         request(request: Record<string, unknown>) {
           approvalRequests.push(request)
@@ -280,16 +270,14 @@ describe('md2wechat_preview', () => {
     }
   }
 
-  async function currentSnapshotInput(layoutBaseUrl = 'https://www.md2wechat.cn') {
+  async function currentSnapshotInput() {
     return {
       revisionId,
       articlePath,
       articleBytes: await store.read(articlePath),
       localImages: [{ path: imagePath, bytes: await store.read(imagePath) }],
-      layoutBaseUrl,
       previewSettings: { mode: 'api' as const, theme: 'default', fontSize: 'medium' as const, backgroundType: 'none' as const, output: 'standalone-html' },
-      credentialReference,
-      credentialValue,
+      signingKey: previewSigningKey,
       pluginVersion: PLUGIN_VERSION,
       cliVersion: '3.3.0',
     }
@@ -310,13 +298,13 @@ describe('md2wechat_preview', () => {
     expect(result.cliVersion).toBe('3.8.0')
     const current = await validateCurrentPreview(store, {
       snapshotInput: { ...await currentSnapshotInput(), cliVersion: '3.8.0' },
-      credentialValue, now: new Date(fixedNow),
+      signingKey: previewSigningKey, now: new Date(fixedNow),
     })
     expect(current.snapshot.cliVersion).toBe('3.8.0')
     expect(current.receipt.cliVersion).toBe('3.8.0')
     await expect(validateCurrentPreview(store, {
       snapshotInput: { ...await currentSnapshotInput(), cliVersion: '3.9.0' },
-      credentialValue, now: new Date(fixedNow),
+      signingKey: previewSigningKey, now: new Date(fixedNow),
     })).rejects.toThrow('stale preview')
   })
 
@@ -326,10 +314,9 @@ describe('md2wechat_preview', () => {
     await operation({ manifestPath }, exec())
     expect(approvalRequests).toHaveLength(0)
     expect(gateway.calls).toHaveLength(1)
-    expect(resolvedReferences).toHaveLength(1)
   })
 
-  it('uses one approval, one credential, exact command and isolated environment, then commits only safe artifacts', async () => {
+  it('uses one approval and the exact CLI command without injected credentials, then commits only safe artifacts', async () => {
     const gateway = new PreviewGateway()
     const tool = createPreviewTool(dependencies(gateway))
     const execution = exec()
@@ -338,7 +325,6 @@ describe('md2wechat_preview', () => {
     expect(approvalRequests).toHaveLength(1)
     expect(approvalRequests[0]).toMatchObject({ agent, toolName: 'md2wechat_preview', callId: 'preview-call' })
     expect(approvalRequests[0]?.signal).toBe(execution.signal)
-    expect(resolvedReferences).toEqual([credentialReference])
     expect(gateway.calls).toHaveLength(1)
     const call = gateway.calls[0]!
     const articleProcessPath = await realpath(store.resolve(articlePath))
@@ -352,8 +338,8 @@ describe('md2wechat_preview', () => {
       '--json',
     ])
     expect(isAbsolute(call.argv[11]!)).toBe(true)
-    expect(call.options?.env).toEqual({ MD2WECHAT_API_KEY: credentialValue, MD2WECHAT_BASE_URL: 'https://www.md2wechat.cn' })
-    expect(call.options?.secrets).toEqual([credentialValue])
+    expect(call.options?.env).toBeUndefined()
+    expect(call.options?.secrets).toBeUndefined()
     expect(call.options?.beforeSpawn).toBeTypeOf('function')
 
     expect(result).toMatchObject({ revisionId, manifestPath, pluginVersion: PLUGIN_VERSION, cliVersion: '3.3.0' })
@@ -372,11 +358,10 @@ describe('md2wechat_preview', () => {
       snapshotInput: {
         revisionId, articlePath, articleBytes: await store.read(articlePath),
         localImages: [{ path: imagePath, bytes: await store.read(imagePath) }],
-        layoutBaseUrl: 'https://www.md2wechat.cn',
         previewSettings: { mode: 'api', theme: 'default', fontSize: 'medium', backgroundType: 'none', output: 'standalone-html' },
-        credentialReference, credentialValue, pluginVersion: PLUGIN_VERSION, cliVersion: '3.3.0',
+        signingKey: previewSigningKey, pluginVersion: PLUGIN_VERSION, cliVersion: '3.3.0',
       },
-      credentialValue,
+      signingKey: previewSigningKey,
       now: new Date('2026-08-25T00:05:00.000Z'),
     })
     expect(current.receipt.id).toBe(result.previewReceiptId)
@@ -390,17 +375,13 @@ describe('md2wechat_preview', () => {
       outcome === 'cancelled' ? 'article preview cancelled' : `approval ${outcome}`,
     )
     expect(approvalRequests).toHaveLength(1)
-    expect(resolvedReferences).toHaveLength(0)
     expect(gateway.calls).toHaveLength(0)
   })
 
-  it('rejects missing agent, unknown input, missing credential, and cancellation before approval', async () => {
+  it('rejects missing agent, unknown input, and cancellation before approval', async () => {
     const gateway = new PreviewGateway()
     await expect(createPreviewTool(dependencies(gateway)).execute({ manifestPath }, exec(undefined, false))).rejects.toThrow('active agent')
     await expect(createPreviewTool(dependencies(gateway)).execute({ manifestPath, unexpected: true } as never, exec())).rejects.toThrow('unknown')
-    const missing = dependencies(gateway)
-    missing.credentialRefs = {}
-    await expect(createPreviewTool(missing).execute({ manifestPath }, exec())).rejects.toThrow('not configured')
     const controller = new AbortController()
     controller.abort(new Error('cancelled before preview'))
     await expect(createPreviewTool(dependencies(gateway)).execute({ manifestPath }, exec(controller.signal))).rejects.toThrow()
@@ -454,7 +435,6 @@ describe('md2wechat_preview', () => {
     const gateway = new PreviewGateway()
     await expect(createPreviewTool(dependencies(gateway)).execute({ manifestPath }, exec())).rejects.toThrow()
     expect(approvalRequests).toHaveLength(0)
-    expect(resolvedReferences).toHaveLength(0)
     expect(gateway.calls).toHaveLength(0)
   })
 
@@ -490,7 +470,6 @@ describe('md2wechat_preview', () => {
     await started
     controller.abort(new Error('cancel awaiting approval'))
     await expect(pending).rejects.toThrow('article preview cancelled')
-    expect(resolvedReferences).toHaveLength(0)
   })
 
   it('cleans cancellation before spawn, during CLI execution, and during publication', async () => {
@@ -608,7 +587,7 @@ describe('md2wechat_preview', () => {
     expect(text).not.toContain('.staging')
   })
 
-  it.each(['pre-approval read', 'credential provider', 'queue identity', 'staging'] as const)(
+  it.each(['pre-approval read', 'queue identity', 'staging'] as const)(
     'sanitizes %s failures without exposing paths, references, or raw reasons',
     async (phase) => {
       const marker = `raw-${phase.replaceAll(' ', '-')}`
@@ -618,9 +597,6 @@ describe('md2wechat_preview', () => {
       if (phase === 'pre-approval read') {
         selectedStore = Object.create(store) as ArtifactStore
         selectedStore.read = () => Promise.reject(new Error(`${marker} ${workspace} ${credentialReference}`))
-      }
-      if (phase === 'credential provider') {
-        deps.credentials.resolve = () => Promise.reject(new Error(`${marker} ${workspace} ${credentialReference}`))
       }
       if (phase === 'queue identity') {
         selectedStore = Object.create(store) as ArtifactStore
@@ -683,7 +659,7 @@ describe('md2wechat_preview', () => {
       })
       const gateway = new PreviewGateway()
       gateway.html = `<article>${phase}</article>`
-      const deps = { ...dependencies(gateway, failingStore), layoutBaseUrl: `https://changed.example/${encodeURIComponent(phase)}` }
+      const deps = { ...dependencies(gateway, failingStore) }
       await expect(createPreviewTool(deps).execute({ manifestPath }, exec())).rejects.toThrow('article preview failed')
       expect(await store.read(`revisions/${revisionId}/previews/current.json`)).toEqual(priorPointer)
       expect(await store.read(first.previewHtmlPath as string)).toEqual(priorHtml)
@@ -707,10 +683,10 @@ describe('md2wechat_preview', () => {
       snapshotInput: {
         revisionId, articlePath, articleBytes: await store.read(articlePath),
         localImages: [{ path: imagePath, bytes: await store.read(imagePath) }],
-        layoutBaseUrl: 'https://www.md2wechat.cn', previewSettings: { mode: 'api', theme: 'default', fontSize: 'medium', backgroundType: 'none', output: 'standalone-html' },
-        credentialReference, credentialValue, pluginVersion: PLUGIN_VERSION, cliVersion: '3.3.0',
+        previewSettings: { mode: 'api', theme: 'default', fontSize: 'medium', backgroundType: 'none', output: 'standalone-html' },
+        signingKey: previewSigningKey, pluginVersion: PLUGIN_VERSION, cliVersion: '3.3.0',
       },
-      credentialValue,
+      signingKey: previewSigningKey,
       now: new Date('2026-08-25T00:05:00.000Z'),
     })).resolves.toMatchObject({ receipt: { id: first.previewReceiptId } })
   })
@@ -734,7 +710,7 @@ describe('md2wechat_preview', () => {
       await expect(createPreviewTool(replacement).execute({ manifestPath }, exec())).rejects.toThrow()
       await expect(validateCurrentPreview(store, {
         snapshotInput: await currentSnapshotInput(),
-        credentialValue,
+        signingKey: previewSigningKey,
         now: new Date('2026-08-25T00:05:00.000Z'),
       })).resolves.toMatchObject({ receipt: { id: first.previewReceiptId } })
     },
@@ -752,7 +728,7 @@ describe('md2wechat_preview', () => {
 
       const secondGateway = new PreviewGateway()
       secondGateway.html = '<article>B</article>'
-      const secondDeps = { ...dependencies(secondGateway), layoutBaseUrl: 'https://layout-b.example', now: () => new Date('2026-08-25T00:01:00.000Z') }
+      const secondDeps = { ...dependencies(secondGateway), now: () => new Date('2026-08-25T00:01:00.000Z') }
       await createPreviewTool(secondDeps).execute({ manifestPath }, exec())
       const currentPath = `revisions/${revisionId}/previews/current.json`
       const secondPointerBytes = await store.read(currentPath)
@@ -827,7 +803,7 @@ describe('md2wechat_preview', () => {
     expect(auditWarnings).toEqual(['article preview operation history could not be recorded'])
     await expect(validateCurrentPreview(store, {
       snapshotInput: await currentSnapshotInput(),
-      credentialValue,
+      signingKey: previewSigningKey,
       now: new Date('2026-08-25T00:05:00.000Z'),
     })).resolves.toMatchObject({ receipt: { id: result.previewReceiptId } })
   })
@@ -849,7 +825,7 @@ describe('md2wechat_preview', () => {
 
     await expect(validateCurrentPreview(store, {
       snapshotInput: await currentSnapshotInput(),
-      credentialValue,
+      signingKey: previewSigningKey,
       now: new Date('2026-08-25T00:05:00.000Z'),
     })).resolves.toMatchObject({ receipt: { id: result.previewReceiptId } })
   })
@@ -859,7 +835,7 @@ describe('md2wechat_preview', () => {
     const secondGateway = new PreviewGateway()
     secondGateway.html = '<article>second</article>'
     const firstTool = createPreviewTool(dependencies(firstGateway))
-    const secondTool = createPreviewTool({ ...dependencies(secondGateway), layoutBaseUrl: 'https://second.example' })
+    const secondTool = createPreviewTool(dependencies(secondGateway))
     const [first, second] = await Promise.all([
       firstTool.execute({ manifestPath }, exec()),
       secondTool.execute({ manifestPath }, exec()),
@@ -867,15 +843,14 @@ describe('md2wechat_preview', () => {
     expect(first.previewReceiptId).not.toBe(second.previewReceiptId)
     const pointer = JSON.parse(decoder.decode(await store.read(`revisions/${revisionId}/previews/current.json`))) as { receiptId: string }
     expect([first.previewReceiptId, second.previewReceiptId]).toContain(pointer.receiptId)
-    const winnerLayout = pointer.receiptId === first.previewReceiptId ? 'https://www.md2wechat.cn' : 'https://second.example'
     await expect(validateCurrentPreview(store, {
       snapshotInput: {
         revisionId, articlePath, articleBytes: await store.read(articlePath),
         localImages: [{ path: imagePath, bytes: await store.read(imagePath) }],
-        layoutBaseUrl: winnerLayout, previewSettings: { mode: 'api', theme: 'default', fontSize: 'medium', backgroundType: 'none', output: 'standalone-html' },
-        credentialReference, credentialValue, pluginVersion: PLUGIN_VERSION, cliVersion: '3.3.0',
+        previewSettings: { mode: 'api', theme: 'default', fontSize: 'medium', backgroundType: 'none', output: 'standalone-html' },
+        signingKey: previewSigningKey, pluginVersion: PLUGIN_VERSION, cliVersion: '3.3.0',
       },
-      credentialValue,
+      signingKey: previewSigningKey,
       now: new Date('2026-08-25T00:05:00.000Z'),
     })).resolves.toMatchObject({ receipt: { id: pointer.receiptId } })
   })

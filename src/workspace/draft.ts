@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, realpath, rmdir } from 'node:fs/promises'
 import { platform, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import type { ArtifactStore } from './artifact-store.ts'
@@ -32,6 +32,7 @@ export class DraftStateStore {
     const entries = await readdir(root, { withFileTypes: true })
     if (entries.some(entry => !entry.isDirectory() || entry.isSymbolicLink())) throw new Error('draft authority contains a file or link')
     const names = entries.map(entry => entry.name).sort()
+    if (names.length === 0) return { status: 'absent' }
     if (names.length === 1 && names[0] === 'started') {
       await validatePrivateDirectory(join(root, 'started'))
       if ((await readdir(join(root, 'started'))).length !== 0) throw new Error('draft started authority must be empty')
@@ -66,6 +67,15 @@ export class DraftStateStore {
     if (state.status !== 'started') throw new Error('draft started authority could not be verified')
   }
 
+  /** Only the caller that started this attempt may release it after a verified pre-write refusal. */
+  async releaseRejected(store: ArtifactStore, operationId: string): Promise<void> {
+    const workspaceId = await this.initialize(store, false)
+    if ((await this.inspect(store, operationId)).status !== 'started') throw new Error('expected a pending draft operation')
+    const root = join(this.stateDir, 'draft-operations', workspaceId, operationId)
+    await rmdir(join(root, 'started'))
+    await syncDirectory(root)
+  }
+
   /** Record the one exact immutable result digest after workspace publication. */
   async complete(store: ArtifactStore, operationId: string, resultDigest: string, signal?: AbortSignal): Promise<void> {
     validateHash(operationId, 'draft operation identity'); validateHash(resultDigest, 'draft result digest')
@@ -84,26 +94,6 @@ export class DraftStateStore {
     await syncDirectory(completed)
     const after = await this.inspect(store, operationId, signal)
     if (after.status !== 'completed' || after.resultDigest !== resultDigest) throw new Error('draft authority contains a conflicting result')
-  }
-
-  /** Create and immediately verify an empty private runtime directory for one operation. */
-  async prepareRuntime(store: ArtifactStore, operationId: string, signal?: AbortSignal): Promise<string> {
-    validateHash(operationId, 'draft operation identity')
-    const workspaceId = await this.initialize(store, true, signal)
-    const runtime = join(this.stateDir, 'draft-runtime', workspaceId, operationId)
-    await ensurePrivateAncestry(this.stateDir, runtime, true, signal)
-    await this.validateEmptyRuntime(runtime, signal)
-    return runtime
-  }
-
-  /** Revalidate runtime privacy, identity, and emptiness immediately before spawn. */
-  async validateEmptyRuntime(runtime: string, signal?: AbortSignal): Promise<void> {
-    signal?.throwIfAborted()
-    const canonicalState = await realpath(this.stateDir)
-    const canonical = await realpath(runtime)
-    if (!contains(canonicalState, canonical) || canonical !== resolve(runtime)) throw new Error('draft runtime changed or escaped')
-    await validatePrivateDirectory(canonical)
-    if ((await readdir(canonical)).length !== 0) throw new Error('draft runtime must be empty before spawn')
   }
 
   private async initialize(store: ArtifactStore, create: boolean, signal?: AbortSignal): Promise<string> {

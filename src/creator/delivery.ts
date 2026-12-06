@@ -5,13 +5,14 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { CliEnvelope } from '../cli/protocol.ts'
 import { probeCliVersion } from '../cli/gateway.ts'
 import type { CliGateway } from '../cli/gateway.ts'
-import { resolveOperationEnv } from '../security/credentials.ts'
-import type { OperationCredentialServices, ResolvedOperationEnv } from '../security/credentials.ts'
+import { accountFlags, assertWechatAccount, assertWechatConfigured, currentWechatAccount, isWechatKeyRefusal } from '../cli/account.ts'
+import type { WechatAccount } from '../cli/account.ts'
+import { creatorCliError } from './errors.ts'
 import type { ArtifactReadAuthorization, ArtifactStore } from '../workspace/artifact-store.ts'
 import type { DraftStateStore } from '../workspace/draft.ts'
 import { encodeCanonical, validateImageBytes } from '../workspace/images.ts'
 import type { SupportedImageMime } from '../workspace/images.ts'
-import { preflightCurrentPreview, validateCurrentPreview } from '../workspace/preview.ts'
+import { preflightCurrentPreview, previewSigningKey, validateCurrentPreview } from '../workspace/preview.ts'
 import type { PreviewReceipt } from '../workspace/preview.ts'
 import { preparePreviewInputs, previewSnapshotInputFor } from '../tools/preview.ts'
 import { verifyImageCandidate } from './image-choices.ts'
@@ -23,12 +24,11 @@ const MAX_BYTES = 8 * 1024 * 1024
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 type Execution = Pick<ToolRunContext, 'agent' | 'callId' | 'signal'>
 
-export interface CreatorDeliveryDependencies extends OperationCredentialServices {
+export interface CreatorDeliveryDependencies {
   store: ArtifactStore
   gateway: CliGateway
   state: DraftStateStore
   approval: Pick<Context['approval'], 'request'>
-  layoutBaseUrl: string
   previewFontSize: 'small' | 'medium' | 'large'
   previewBackgroundType: 'default' | 'grid' | 'none'
   now?: () => Date
@@ -130,28 +130,10 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
     return { prepared, receipt: preview.receipt, html }
   }
 
-  async function credentials(): Promise<ResolvedOperationEnv> {
-    for (const name of ['MD2WECHAT_API_KEY', 'WECHAT_APPID', 'WECHAT_SECRET']) if (!deps.credentialRefs[name]) throw new Error('请先配置排版与公众号凭据。')
-    try {
-      const resolved = await resolveOperationEnv(['MD2WECHAT_API_KEY', 'WECHAT_APPID', 'WECHAT_SECRET'], deps)
-      for (const name of ['MD2WECHAT_API_KEY', 'WECHAT_APPID', 'WECHAT_SECRET']) if (!resolved.env[name]) throw new Error('missing')
-      return resolved
-    } catch { throw new Error('无法读取交付所需凭据，请检查配置。') }
-  }
-
-  async function previewCredentials(): Promise<ResolvedOperationEnv> {
-    if (!deps.credentialRefs.MD2WECHAT_API_KEY) throw new Error('请先配置排版凭据。')
-    try {
-      const resolved = await resolveOperationEnv(['MD2WECHAT_API_KEY'], deps)
-      if (!resolved.env.MD2WECHAT_API_KEY) throw new Error('missing')
-      return resolved
-    } catch { throw new Error('无法读取排版凭据，请检查配置。') }
-  }
-
-  async function verifyPreview(current: Awaited<ReturnType<typeof inputs>>, theme: string, resolved: ResolvedOperationEnv, signal: AbortSignal): Promise<void> {
+  async function verifyPreview(current: Awaited<ReturnType<typeof inputs>>, theme: string, signal: AbortSignal): Promise<void> {
     const verified = await validateCurrentPreview(deps.store, {
-      snapshotInput: previewSnapshotInputFor(current.prepared, deps.layoutBaseUrl, deps.credentialRefs.MD2WECHAT_API_KEY!, resolved.env.MD2WECHAT_API_KEY!, theme, deps.previewFontSize, deps.previewBackgroundType, await probeCliVersion(deps.gateway, signal)),
-      credentialValue: resolved.env.MD2WECHAT_API_KEY!, now: clock(), signal,
+      snapshotInput: previewSnapshotInputFor(current.prepared, theme, deps.previewFontSize, deps.previewBackgroundType, await probeCliVersion(deps.gateway, signal)),
+      signingKey: previewSigningKey, now: clock(), signal,
     })
     if (verified.receipt.id !== current.receipt.id || sha256(verified.htmlBytes) !== sha256(current.html)) throw new Error('预览已经变化，请重新审阅。')
   }
@@ -179,12 +161,12 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
     if (sha256(bytes) !== upload.digest || sha256(encodeCanonical(upload.record)) !== upload.digest) throw new Error('素材上传记录已经变化。')
   }
 
-  async function uploadOne(image: Asset, resolved: ResolvedOperationEnv, signal: AbortSignal): Promise<Upload> {
+  async function uploadOne(image: Asset, resolved: WechatAccount, signal: AbortSignal): Promise<Upload> {
     const accountDigest = account(resolved)
     const workspace = await deps.store.canonicalIdentity('revisions', signal)
     const operationId = sha256(encodeCanonical({ scope: 'creator-local-upload/v1', workspace, accountDigest, sha256: image.sha256, contentType: image.contentType, byteSize: image.byteSize }))
     const path = `delivery/uploads/${operationId}.json`
-    const runtime = await deps.state.prepareRuntime(deps.store, operationId, signal)
+    await assertWechatAccount(deps.gateway, resolved, signal)
     const authority = await deps.state.inspect(deps.store, operationId, signal)
     if (authority.status === 'started') throw new CreatorDeliveryUnknownError('素材上传结果未知，禁止自动重复上传，请先在公众号后台核对。')
     if (authority.status === 'completed') {
@@ -197,19 +179,24 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
       return { record, path, digest: authority.resultDigest }
     }
     await image.authorization.beforeSpawn(signal)
-    await deps.state.start(deps.store, operationId, signal)
+    let starting = false
     try {
-      const response = await deps.gateway.run(['upload_image', image.authorization.processPath, '--json'], {
-        cwd: runtime, signal, secrets: resolved.secrets, env: isolatedEnv(resolved, runtime),
-        beforeSpawn: async spawnSignal => { await image.authorization.beforeSpawn(spawnSignal); await deps.state.validateEmptyRuntime(runtime, spawnSignal) },
+      const response = await deps.gateway.run(['upload_image', image.authorization.processPath, ...accountFlags(resolved), '--json'], {
+        signal, env: { COMPRESS_IMAGES: 'false' },
+        beforeSpawn: async spawnSignal => { await image.authorization.beforeSpawn(spawnSignal); await assertWechatAccount(deps.gateway, resolved, spawnSignal); starting = true; await deps.state.start(deps.store, operationId, spawnSignal) },
       })
+      if (starting && isWechatKeyRefusal(response)) {
+        await deps.state.releaseRejected(deps.store, operationId)
+        starting = false
+        throw creatorCliError(response)
+      }
       const uploaded = projectUpload(response)
       const record: UploadRecord = { schemaVersion: 1, operationId, accountDigest, sha256: image.sha256, byteSize: image.byteSize, contentType: image.contentType, ...uploaded }
       const bytes = encodeCanonical(record); const digest = sha256(bytes)
       await publish(deps.store, path, bytes, signal)
       await deps.state.complete(deps.store, operationId, digest, signal)
       return { record, path, digest }
-    } catch { throw new CreatorDeliveryUnknownError('素材上传结果未知，禁止自动重复上传，请先在公众号后台核对。') }
+    } catch (error) { if (!starting) throw error; throw new CreatorDeliveryUnknownError('素材上传结果未知，禁止自动重复上传，请先在公众号后台核对。') }
   }
 
   async function currentProof(args: CreatorDeliveryCurrent, signal: AbortSignal) {
@@ -227,10 +214,10 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
     return { saved, current, bytes }
   }
 
-  async function authenticate(args: CreatorDeliveryCurrent, signal: AbortSignal, resolved: ResolvedOperationEnv) {
+  async function authenticate(args: CreatorDeliveryCurrent, signal: AbortSignal, resolved: WechatAccount) {
     const current = await currentProof(args, signal)
-    if (account(resolved) !== current.saved.accountDigest) throw new Error('公众号账户已经变化，请重新准备交付。')
-    await verifyPreview(current.current, args.theme, resolved, signal)
+    if (account(resolved) !== current.saved.accountDigest) throw creatorCliError({ code: 'WECHAT_ACCOUNT_CHANGED' })
+    await verifyPreview(current.current, args.theme, signal)
     return current
   }
 
@@ -250,8 +237,7 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
   return {
     async prepareLocal(args: { revision: CreatorRevision; theme: string; previewReceiptId: string }, exec: Execution): Promise<CreatorLocalProof> {
       const current = await inputs(args.revision, args.previewReceiptId, exec.signal, true)
-      const resolved = await previewCredentials()
-      await verifyPreview(current, args.theme, resolved, exec.signal)
+      await verifyPreview(current, args.theme, exec.signal)
       const sources = new Map<string, string>()
       for (const image of current.prepared.localImages) {
         const verified = await asset(image.path, mime(image.path), sha256(image.bytes), image.bytes.byteLength, exec.signal)
@@ -262,7 +248,7 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
       const finalSha = sha256(finalBytes)
       const latest = await inputs(args.revision, args.previewReceiptId, exec.signal, true)
       if (latest.prepared.contentId !== current.prepared.contentId) throw new Error('正文已经变化，请重新生成本地预览。')
-      await verifyPreview(latest, args.theme, resolved, exec.signal)
+      await verifyPreview(latest, args.theme, exec.signal)
       for (const image of latest.prepared.localImages) await image.authorization.beforeSpawn(exec.signal)
       const id = sha256(encodeCanonical({ scope: 'creator-local-html/v1', revisionId: args.revision.id, contentId: current.prepared.contentId, theme: args.theme, receiptId: current.receipt.id, finalSha }))
       const finalPath = `revisions/${args.revision.id}/delivery/${id}/portable.html`
@@ -277,10 +263,9 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
       if (!isAbsolute(args.destinationPath) || args.destinationPath.length > 4096 || containsControl(args.destinationPath)) throw new Error('请输入有效的绝对导出路径。')
       const before = await currentLocalProof(args, exec.signal)
       const copy = await deps.store.authorizeCopyOut(before.saved.finalPath, args.proof.sha256, args.destinationPath, exec.signal)
-      await approve(exec, 'md2wechat_export', `Write the exact reviewed portable HTML, including its embedded local images, to ${args.destinationPath}. Existing content at this destination may be replaced.`)
-      const resolved = await previewCredentials()
+      await approve(exec, 'md2wechat_export', `将已审阅的 HTML 和内嵌图片保存到 ${args.destinationPath}。同名文件可能被覆盖。`)
       const verified = await currentLocalProof(args, exec.signal)
-      await verifyPreview(verified.current, args.theme, resolved, exec.signal)
+      await verifyPreview(verified.current, args.theme, exec.signal)
       for (const image of verified.current.prepared.localImages) await image.authorization.beforeSpawn(exec.signal)
       await copy.commitVerified(verified.bytes, exec.signal)
       return { path: args.destinationPath, sha256: args.proof.sha256 }
@@ -292,11 +277,12 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
       if (cover.kind !== 'cover') throw new Error('请选择一张封面。')
       // Validate exact source inventory before any upload or credential request.
       finalize(before.html, before.receipt, new Map(before.receipt.assets.filter(asset => asset.kind === 'local').map(asset => [asset.path, 'https://mmbiz.qpic.cn/validation'])))
-      await approve(exec, 'md2wechat_prepare_delivery', `Upload the selected cover and ${before.prepared.localImages.length} current body image(s) to the configured WeChat material library, then prepare the final HTML for review. Unselected candidates are not uploaded. The CLI may internally retry each upload up to 3 times; uncertain outcomes will not be automatically reissued.`)
-      const resolved = await credentials()
+      const resolved = await currentWechatAccount(deps.gateway, exec.signal)
+      await assertWechatConfigured(deps.gateway, resolved, exec.signal)
+      await approve(exec, 'md2wechat_prepare_delivery', `将选中的封面和 ${before.prepared.localImages.length} 张正文图片上传到公众号（AppID ${resolved.appid}）的素材库，生成最终预览。未选中的图片不会上传。每张图片最多由 md2wechat 重试 3 次，结果不确定时插件会暂停重试。`)
       const current = await inputs(args.revision, args.previewReceiptId, exec.signal)
       if (current.prepared.contentId !== before.prepared.contentId) throw new Error('正文已经变化，请重新准备交付。')
-      await verifyPreview(current, args.theme, resolved, exec.signal)
+      await verifyPreview(current, args.theme, exec.signal)
       await verifyImageCandidate(deps.store, args.revision.id, cover, exec.signal)
       const coverAsset = await asset(cover.path, cover.contentType, cover.sha256, cover.byteSize, exec.signal)
       const body = await Promise.all(current.prepared.localImages.map(image => asset(image.path, mime(image.path), sha256(image.bytes), image.bytes.byteLength, exec.signal)))
@@ -307,7 +293,7 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
       for (const image of assets) await image.authorization.beforeSpawn(exec.signal)
       const latest = await inputs(args.revision, args.previewReceiptId, exec.signal)
       if (latest.prepared.contentId !== current.prepared.contentId) throw new Error('正文已经变化，请重新准备交付。')
-      await verifyPreview(latest, args.theme, resolved, exec.signal)
+      await verifyPreview(latest, args.theme, exec.signal)
       const finalBytes = finalize(latest.html, latest.receipt, new Map(body.map(image => [image.path, uploaded.get(image.path)!.record.wechatUrl])))
       const finalSha = sha256(finalBytes)
       const uploads = [...new Map([...uploaded.values()].map(value => [value.record.operationId, value])).values()]
@@ -325,8 +311,9 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
       if (!isAbsolute(args.destinationPath) || args.destinationPath.length > 4096 || containsControl(args.destinationPath)) throw new Error('请输入有效的绝对导出路径。')
       const before = await currentProof(args, exec.signal)
       const copy = await deps.store.authorizeCopyOut(before.saved.finalPath, args.proof.sha256, args.destinationPath, exec.signal)
-      await approve(exec, 'md2wechat_export', `Write the exact reviewed final HTML locally to ${args.destinationPath}. Existing content at this destination may be replaced.`)
-      const verified = await authenticate(args, exec.signal, await credentials())
+      await approve(exec, 'md2wechat_export', `将已审阅的最终 HTML 保存到 ${args.destinationPath}。同名文件可能被覆盖。`)
+      const verified = await currentProof(args, exec.signal)
+      await verifyPreview(verified.current, args.theme, exec.signal)
       await copy.commitVerified(verified.bytes, exec.signal)
       return { path: args.destinationPath, sha256: args.proof.sha256 }
     },
@@ -336,20 +323,20 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
       const saved = before.saved
       const operationId = sha256(encodeCanonical({ scope: 'creator-final-draft/v1', workspace: await deps.store.canonicalIdentity('revisions', exec.signal), deliveryId: saved.proof.id, accountDigest: saved.accountDigest }))
       const resultPath = `revisions/${args.revision.id}/delivery/${args.proof.id}/draft-${operationId}.json`
-      const runtime = await deps.state.prepareRuntime(deps.store, operationId, exec.signal)
       const authority = await deps.state.inspect(deps.store, operationId, exec.signal)
       if (authority.status === 'started') throw new CreatorDeliveryUnknownError('草稿提交结果未知，禁止自动重复创建，请先在公众号后台核对。')
       if (authority.status === 'completed') {
-        await authenticate(args, exec.signal, await credentials())
+        await authenticate(args, exec.signal, await currentWechatAccount(deps.gateway, exec.signal))
         const bytes = await deps.store.readBounded(resultPath, 1024 * 1024, exec.signal)
         if (sha256(bytes) !== authority.resultDigest) throw new Error('草稿结果记录已经变化。')
         const result = JSON.parse(decoder.decode(bytes)) as { operationId: string; draftId: string; draftUrl?: string }
         if (result.operationId !== operationId) throw new Error('草稿结果不匹配。')
         return { draftId: opaque(result.draftId), ...(result.draftUrl ? { draftUrl: canonicalHttps(result.draftUrl) } : {}), path: `${deps.store.rootRelative}/${resultPath}` }
       }
-      await approve(exec, 'md2wechat_create_draft', `Create one unpublished WeChat draft titled ${saved.receipt.metadata.title} with the selected cover and exact final HTML already shown for review. This does not publish or mass-send.`)
-      const resolved = await credentials()
+      const resolved = await currentWechatAccount(deps.gateway, exec.signal)
       const verified = await authenticate(args, exec.signal, resolved)
+      await assertWechatConfigured(deps.gateway, resolved, exec.signal)
+      await approve(exec, 'md2wechat_create_draft', `将已审阅的《${saved.receipt.metadata.title}》和选定的封面保存到公众号（AppID ${resolved.appid}）的草稿箱。不会发布或群发。`)
       const article: Record<string, unknown> = { title: saved.receipt.metadata.title, content: decoder.decode(verified.bytes), thumb_media_id: saved.coverUpload.record.mediaId, show_cover_pic: 1 }
       if (saved.receipt.metadata.author) article.author = saved.receipt.metadata.author
       if (saved.receipt.metadata.digest) article.digest = saved.receipt.metadata.digest
@@ -358,26 +345,28 @@ export function createCreatorDelivery(deps: CreatorDeliveryDependencies) {
       const requestPath = `revisions/${args.revision.id}/delivery/${args.proof.id}/request-${operationId}.json`
       await publish(deps.store, requestPath, request, exec.signal)
       const authorization = await deps.store.authorizeRead(requestPath, sha256(request), exec.signal)
-      await deps.state.start(deps.store, operationId, exec.signal)
+      let starting = false
       try {
-        const response = await deps.gateway.run(['create_draft', authorization.processPath, '--json'], {
-          cwd: runtime, signal: exec.signal, env: isolatedEnv(resolved, runtime), secrets: resolved.secrets,
-          beforeSpawn: async spawnSignal => { await authenticate(args, spawnSignal, resolved); await authorization.beforeSpawn(spawnSignal); await deps.state.validateEmptyRuntime(runtime, spawnSignal) },
+        const response = await deps.gateway.run(['create_draft', authorization.processPath, ...accountFlags(resolved), '--json'], {
+          signal: exec.signal,
+          beforeSpawn: async spawnSignal => { await authenticate(args, spawnSignal, resolved); await authorization.beforeSpawn(spawnSignal); await assertWechatAccount(deps.gateway, resolved, spawnSignal); starting = true; await deps.state.start(deps.store, operationId, spawnSignal) },
         })
+        if (starting && isWechatKeyRefusal(response)) {
+          await deps.state.releaseRejected(deps.store, operationId)
+          starting = false
+          throw creatorCliError(response)
+        }
         const result = projectDraft(response)
         const resultBytes = encodeCanonical({ schemaVersion: 1, operationId, deliveryId: args.proof.id, accountDigest: saved.accountDigest, requestSha256: sha256(request), ...result })
         await publish(deps.store, resultPath, resultBytes, exec.signal)
         await deps.state.complete(deps.store, operationId, sha256(resultBytes), exec.signal)
         return { ...result, path: `${deps.store.rootRelative}/${resultPath}` }
-      } catch { throw new CreatorDeliveryUnknownError('草稿提交结果未知，禁止自动重复创建，请先在公众号后台核对。') }
+      } catch (error) { if (!starting) throw error; throw new CreatorDeliveryUnknownError('草稿提交结果未知，禁止自动重复创建，请先在公众号后台核对。') }
     },
   }
 }
 
-function isolatedEnv(resolved: ResolvedOperationEnv, runtime: string): Record<string, string> {
-  return { ...resolved.env, COMPRESS_IMAGES: 'false', WECHAT_ACCOUNT: '', WECHAT_PROXY_URL: '', IMAGE_API_KEY: '', HOME: runtime, USERPROFILE: runtime, XDG_CONFIG_HOME: runtime, APPDATA: runtime, LOCALAPPDATA: runtime }
-}
-function account(resolved: ResolvedOperationEnv): string { return sha256(`creator-wechat-account/v1\0${resolved.env.WECHAT_APPID}`) }
+function account(resolved: WechatAccount): string { return sha256(`creator-wechat-account/v1\0${resolved.appid}`) }
 function mime(path: string): SupportedImageMime {
   const extension = path.split('.').at(-1)?.toLowerCase()
   if (extension === 'png') return 'image/png'

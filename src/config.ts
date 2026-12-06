@@ -3,7 +3,6 @@ import { isAbsolute, join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
 
 const DEFAULT_ARTIFACTS_DIR = '.dsh/md2wechat'
-const DEFAULT_LAYOUT_BASE_URL = 'https://www.md2wechat.cn'
 const DEFAULT_PREVIEW_THEME = 'default'
 const DEFAULT_PREVIEW_FONT_SIZE = 'medium'
 const DEFAULT_PREVIEW_BACKGROUND_TYPE = 'none'
@@ -16,19 +15,11 @@ const DEFAULT_IMAGE_MAX_REDIRECTS = 3
 const DEFAULT_IMAGE_ACQUISITION_TIMEOUT_MS = 60_000
 const MAX_IMAGE_BYTES = 64 * 1024 * 1024
 
-const credentialEnvironmentNames = new Set<CredentialEnvironmentName>([
-  'MD2WECHAT_API_KEY',
-  'WECHAT_APPID',
-  'WECHAT_SECRET',
-  'IMAGE_API_KEY',
-])
-
 /** Plugin configuration supplied by the host. */
 export interface Config {
   binaryPath?: string
   artifactsDir?: string
   stateDir?: string
-  layoutBaseUrl?: string
   previewTheme?: string
   previewFontSize?: 'small' | 'medium' | 'large'
   previewBackgroundType?: 'default' | 'grid' | 'none'
@@ -41,22 +32,13 @@ export interface Config {
   imageMaxBytes?: number
   imageMaxRedirects?: number
   imageAcquisitionTimeoutMs?: number
-  credentialRefs?: Readonly<Record<CredentialEnvironmentName, string>>
 }
-
-/** Environment variables accepted as references to external credentials. */
-export type CredentialEnvironmentName =
-  | 'MD2WECHAT_API_KEY'
-  | 'WECHAT_APPID'
-  | 'WECHAT_SECRET'
-  | 'IMAGE_API_KEY'
 
 /** Fully resolved configuration used by the plugin at runtime. */
 export interface ResolvedConfig {
   binaryPath: string
   artifactsDir: string
   stateDir: string
-  layoutBaseUrl: string
   previewTheme: string
   previewFontSize: 'small' | 'medium' | 'large'
   previewBackgroundType: 'default' | 'grid' | 'none'
@@ -69,14 +51,12 @@ export interface ResolvedConfig {
   imageMaxBytes: number
   imageMaxRedirects: number
   imageAcquisitionTimeoutMs: number
-  credentialRefs: Readonly<Record<string, string>>
 }
 
 const configFields = {
   binaryPath: Schema.string(),
   artifactsDir: Schema.string(),
   stateDir: Schema.string(),
-  layoutBaseUrl: Schema.string(),
   previewTheme: Schema.string(),
   previewFontSize: Schema.union(['small', 'medium', 'large']),
   previewBackgroundType: Schema.union(['default', 'grid', 'none']),
@@ -89,7 +69,6 @@ const configFields = {
   imageMaxBytes: Schema.number(),
   imageMaxRedirects: Schema.number(),
   imageAcquisitionTimeoutMs: Schema.number(),
-  credentialRefs: Schema.dict(Schema.string()) as unknown as Schema<Readonly<Record<CredentialEnvironmentName, string>>>,
 }
 
 Schema.extend('dsh-md2wechat-config', (data, schema, options) => {
@@ -133,7 +112,6 @@ export function resolveConfig(input: Config): ResolvedConfig {
     binaryPath,
     artifactsDir,
     stateDir,
-    layoutBaseUrl: optionalString(value.layoutBaseUrl, DEFAULT_LAYOUT_BASE_URL, 'layoutBaseUrl must be a string'),
     previewTheme: optionalString(value.previewTheme, DEFAULT_PREVIEW_THEME, 'previewTheme must be a string'),
     previewFontSize: optionalEnum(value.previewFontSize, DEFAULT_PREVIEW_FONT_SIZE, ['small', 'medium', 'large'], 'previewFontSize must be a supported value'),
     previewBackgroundType: optionalEnum(value.previewBackgroundType, DEFAULT_PREVIEW_BACKGROUND_TYPE, ['default', 'grid', 'none'], 'previewBackgroundType must be a supported value'),
@@ -146,7 +124,6 @@ export function resolveConfig(input: Config): ResolvedConfig {
     imageMaxBytes: optionalInteger(value.imageMaxBytes, DEFAULT_IMAGE_MAX_BYTES, 1, 'imageMaxBytes must be a positive integer', MAX_IMAGE_BYTES),
     imageMaxRedirects: optionalInteger(value.imageMaxRedirects, DEFAULT_IMAGE_MAX_REDIRECTS, 0, 'imageMaxRedirects must be a non-negative integer'),
     imageAcquisitionTimeoutMs: optionalInteger(value.imageAcquisitionTimeoutMs, DEFAULT_IMAGE_ACQUISITION_TIMEOUT_MS, 1, 'imageAcquisitionTimeoutMs must be a positive integer'),
-    credentialRefs: resolveCredentialRefs(value.credentialRefs),
   }
 }
 
@@ -196,17 +173,4 @@ function optionalInteger(value: unknown, fallback: number, minimum: number, mess
 
 function isSessionWorkspacePath(value: string): boolean {
   return value.length > 0 && !isAbsolute(value) && !value.split(/[\\/]+/u).includes('..')
-}
-
-function resolveCredentialRefs(value: unknown): Readonly<Record<string, string>> {
-  if (value === undefined) return { MD2WECHAT_API_KEY: 'MD2WECHAT_API_KEY' }
-  const refs = asPlainObject(value, 'credentialRefs must be an object')
-  const resolved: Record<string, string> = {}
-  for (const [name, reference] of Object.entries(refs)) {
-    if (!credentialEnvironmentNames.has(name as CredentialEnvironmentName)) {
-      throw new TypeError(`credential environment name ${name} is not supported`)
-    }
-    resolved[name] = requiredString(reference, 'credential reference must be a non-empty string')
-  }
-  return resolved
 }

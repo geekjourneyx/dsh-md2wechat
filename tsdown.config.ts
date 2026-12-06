@@ -6,7 +6,6 @@ import { typertPlugin } from '@deepseek-ai/dsh-typert-generator/tsdown'
 const EXTERNAL_PEERS = [
   '@deepseek-ai/cordis',
   '@deepseek-ai/dsh-typert-protocol',
-  '@deepseek-ai/dsh-credentials',
   '@deepseek-ai/dsh-fs',
   '@deepseek-ai/dsh-jobs',
   '@deepseek-ai/dsh-subprocess',

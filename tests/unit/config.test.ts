@@ -52,13 +52,6 @@ describe('resolveConfig', () => {
     expect(() => resolveConfig({ ...valid, imageMaxBytes: 64 * 1024 * 1024 + 1 })).toThrow('maximum')
   })
 
-  it('rejects unsupported credential environment names', () => {
-    expect(() => resolveConfig({
-      ...valid,
-      credentialRefs: { BAD_SECRET: 'env:BAD_SECRET' },
-    } as unknown as Config)).toThrow('not supported')
-  })
-
   it.each([
     ['previewFontSize', 'huge'],
     ['previewBackgroundType', 'paper'],
@@ -75,7 +68,6 @@ describe('resolveConfig', () => {
       binaryPath: '/opt/md2wechat',
       artifactsDir: '.dsh/md2wechat',
       stateDir: join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'plugins', 'dsh-md2wechat'),
-      layoutBaseUrl: 'https://www.md2wechat.cn',
       previewTheme: 'default',
       previewFontSize: 'medium',
       previewBackgroundType: 'none',
@@ -88,7 +80,6 @@ describe('resolveConfig', () => {
       imageMaxBytes: 20971520,
       imageMaxRedirects: 3,
       imageAcquisitionTimeoutMs: 60000,
-      credentialRefs: { MD2WECHAT_API_KEY: 'MD2WECHAT_API_KEY' },
     })
   })
 })

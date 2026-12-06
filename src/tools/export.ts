@@ -7,10 +7,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
-import type { OperationCredentialServices } from '../security/credentials.ts'
-import { resolveOperationEnv } from '../security/credentials.ts'
 import type { ArtifactStore } from '../workspace/artifact-store.ts'
-import { preflightCurrentPreview, validateCurrentPreview } from '../workspace/preview.ts'
+import { preflightCurrentPreview, previewSigningKey, validateCurrentPreview } from '../workspace/preview.ts'
 import { preparePreviewInputs, previewSnapshotInputFor } from './preview.ts'
 import { domainResult, genericCall, genericResult } from './shared.ts'
 
@@ -20,9 +18,6 @@ const TOOL_NAME = 'md2wechat_export'
 export interface ExportToolDependencies {
   gateway?: CliGateway
   store: ArtifactStore
-  layoutBaseUrl: string
-  credentialRefs: OperationCredentialServices['credentialRefs']
-  credentials: OperationCredentialServices['credentials']
   approval: Pick<Context['approval'], 'request'>
   previewTheme: string
   previewFontSize: 'small' | 'medium' | 'large'
@@ -45,16 +40,11 @@ export function createExportOperation(dependencies: ExportToolDependencies) {
         if (exec.agent === undefined) throw new SafeExportError('preview export requires an active agent')
         const outcome = await dependencies.approval.request({ agent: exec.agent, toolName: TOOL_NAME, callId: exec.callId, reason: `Write the current signed preview HTML locally to ${args.destinationPath}.`, signal: exec.signal })
         assertApproved(outcome)
-        const reference = dependencies.credentialRefs.MD2WECHAT_API_KEY
-        if (reference === undefined) throw new SafeExportError('MD2WECHAT_API_KEY is not configured for preview export')
-        const resolved = await resolveOperationEnv(['MD2WECHAT_API_KEY'], dependencies)
-        const value = resolved.env.MD2WECHAT_API_KEY
-        if (value === undefined) throw new SafeExportError('MD2WECHAT_API_KEY is not configured for preview export')
         const current = await preparePreviewInputs(dependencies.store, args.manifestPath, exec.signal)
         if (current.contentId !== before.contentId) throw new SafeExportError('preview inputs changed after approval')
         const verified = await validateCurrentPreview(dependencies.store, {
-          snapshotInput: previewSnapshotInputFor(current, dependencies.layoutBaseUrl, reference, value, dependencies.previewTheme, dependencies.previewFontSize, dependencies.previewBackgroundType, await probeCliVersion(dependencies.gateway, exec.signal)),
-          credentialValue: value, now: (dependencies.now ?? (() => new Date()))(), signal: exec.signal,
+          snapshotInput: previewSnapshotInputFor(current, dependencies.previewTheme, dependencies.previewFontSize, dependencies.previewBackgroundType, await probeCliVersion(dependencies.gateway, exec.signal)),
+          signingKey: previewSigningKey, now: (dependencies.now ?? (() => new Date()))(), signal: exec.signal,
         })
         if (verified.receipt.id !== args.previewReceiptId || verified.htmlPath !== exportAuthorization.sourceRelative || verified.receipt.previewHtmlSha256 !== exportAuthorization.expectedSha256) throw new SafeExportError('stale preview')
         await exportAuthorization.commitVerified(verified.htmlBytes, exec.signal)
@@ -69,7 +59,7 @@ export function createExportOperation(dependencies: ExportToolDependencies) {
 
 /**
  * Create the exact-current-preview export tool.
- * @param dependencies - Storage, preview configuration, credentials, approval, and clock.
+ * @param dependencies - Storage, preview configuration, approval, and clock.
  * @returns Registry-ready typed DSH tool.
  */
 export function createExportTool(dependencies: ExportToolDependencies) {

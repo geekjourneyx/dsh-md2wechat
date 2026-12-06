@@ -33,11 +33,11 @@ it('does not fall back from an explicit failed path and gives non-secret setup g
   vi.stubEnv('PATH', `${root}:${process.env.PATH}`)
   const context = new Context(); const fiber = await context.plugin(LocalSubprocessRuntime)
   try {
-    const error = await createCliGateway(context, resolveConfig({ binaryPath: '/unavailable/private-needle', credentialRefs: { MD2WECHAT_API_KEY: 'ref-needle', WECHAT_APPID: 'ref-needle', WECHAT_SECRET: 'ref-needle', IMAGE_API_KEY: 'ref-needle' } })).resolve().catch(e => e as Error)
+    const error = await createCliGateway(context, resolveConfig({ binaryPath: '/unavailable/private-needle' })).resolve().catch(e => e as Error)
     expect(error).toBeInstanceOf(Error)
     expect(error.message).toContain('MD2WECHAT_BINARY_PATH')
-    expect(error.message).toContain('executable file')
-    expect(error.message).toContain('restart')
+    expect(error.message).toContain('可执行文件')
+    expect(error.message).toContain('重启')
     expect(error.message).not.toContain('needle')
   } finally { await fiber.dispose() }
 })
@@ -45,6 +45,6 @@ it('does not fall back from an explicit failed path and gives non-secret setup g
 it('rejects an install directory rather than attempting to execute it', async () => {
   const root = await mkdtemp(join(tmpdir(), 'md2wechat-directory-')); roots.push(root)
   const context = new Context(); const fiber = await context.plugin(LocalSubprocessRuntime)
-  try { await expect(createCliGateway(context, resolveConfig({ binaryPath: root })).resolve()).rejects.toThrow('not its install directory') }
+  try { await expect(createCliGateway(context, resolveConfig({ binaryPath: root })).resolve()).rejects.toThrow('可执行文件') }
   finally { await fiber.dispose() }
 })

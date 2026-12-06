@@ -310,7 +310,7 @@ export class CreatorService {
       const context = request.kind === 'body' ? state.anchor(version, request.anchorId).context : ''
       const result = Promise.resolve().then(() => operations.generateImages(state.revision, request.kind, context, signal, requestId)).then(result => {
         const { completion, ...response } = result
-        void completion?.catch(() => this.failImageRequest(agent, articleId, version, requestId))
+        void completion?.catch(error => this.failImageRequest(agent, articleId, version, requestId, error))
         return response
       }).catch(async error => {
         await this.failImageRequest(agent, articleId, version, requestId)
@@ -409,7 +409,7 @@ export class CreatorService {
     else if (state.view().delivery?.status === 'unknown') state.delivered(null)
   }
   /** Request progress is ephemeral: cancellation cleanup needs neither a disk write nor a live caller signal. */
-  private async failImageRequest(agent: Agent, articleId: string, version: number, requestId: string): Promise<void> {
+  private async failImageRequest(agent: Agent, articleId: string, version: number, requestId: string, error?: unknown): Promise<void> {
     await this.serialize(articleId, async () => {
       const current = this.articles.get(articleId)
       if (!current || current.version !== version) return
@@ -417,7 +417,7 @@ export class CreatorService {
       const request = current.view().imageRequest
       if (request?.id !== requestId || request.status !== 'pending') return
       const next = current.fork()
-      next.failImages(requestId)
+      next.failImages(requestId, error === undefined ? undefined : creatorErrorInfo(error).message)
       next.committed(current)
       this.articles.set(articleId, next)
     }).catch(() => { /* Preserve the original provider/import failure if the session has closed. */ })

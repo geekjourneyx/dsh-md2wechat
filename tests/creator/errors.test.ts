@@ -20,3 +20,9 @@ it('does not guess from arbitrary provider prose or unknown error codes', () => 
   expect(result.code).toBe('OPERATION_FAILED')
   expect(result.message).not.toContain('配置')
 })
+
+it('explains preview connection failures without exposing the request or blaming the key', () => {
+  const result = creatorErrorInfo(creatorCliError({ code: 'PREVIEW_FAILED', message: 'API call failed: send request: Post "https://private": connection refused' }))
+  expect(result.message).toContain('网络')
+  expect(result.message).not.toMatch(/private|密钥/u)
+})

@@ -103,7 +103,6 @@ async function harness(options: FakeSubprocessOptions = {}): Promise<HarnessFixt
   ctx.provide('fs', {} as never)
   ctx.provide('sandboxPolicy', sandboxPolicyFixture(process.cwd()) as never)
   ctx.provide('approval', { request: () => Promise.resolve('rejected') } as never)
-  ctx.provide('credentials', { resolve: () => Promise.resolve(undefined) } as never)
   ctx.provide('jobs', {
     start: () => { throw new Error('jobs are not executed in plugin composition tests') },
     get: (_owner: unknown, id: string) => runningJobs.has(id) ? { id } : undefined,
@@ -149,7 +148,7 @@ describe('DSH plugin entry and activation', () => {
     expect(plugin.name).toBe('dsh-md2wechat')
     expect(plugin.Config).toBeTypeOf('function')
     expect(plugin.apply).toBeTypeOf('function')
-    expect(plugin.inject).toEqual(['tools', 'subprocess', 'fs', 'approval', 'credentials', 'jobs', 'systemPrompt', 'sandboxPolicy'])
+    expect(plugin.inject).toEqual(['tools', 'subprocess', 'fs', 'approval', 'jobs', 'systemPrompt', 'sandboxPolicy'])
   })
 
   it('probes version then capabilities before registering anything', async () => {

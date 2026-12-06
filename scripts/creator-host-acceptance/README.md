@@ -37,9 +37,9 @@ and 3.8.0; compare `packageSha256` across all twelve reports.
 
 WeChat-write and fallback-image tools are disabled by default. CLI discovery, themes
 and preview are real; rendering uses a loopback fake API and a non-secret fixture key.
-Ambient and home/workspace configuration deliberately point at unreachable loopback,
-while the signed plugin endpoint selects the fixture server. A successful preview
-therefore checks that ambient configuration cannot redirect article content or keys.
+Only the CLI home config provides the fixture credentials and renderer. A workspace
+config deliberately points elsewhere. Tests verify missing-key guidance and recovery
+without DSH credentials or workspace configuration.
 
 `--simulate-writes` enables a test-only executable bridge. Only `upload_image` and
 `create_draft` return strict simulated v1 envelopes; they never invoke WeChat or the
@@ -64,7 +64,7 @@ The normal non-browser run checks:
 - Explicit session-bound `list`, `open`, `get` and `resume`; same-source stable IDs;
   shared-directory cross-session isolation and missing-session denial.
 - Read-only/outside-workspace denial, theme selection and stale-version rejection.
-- Real CLI preview, signed-endpoint override and visible renderer failure.
+- Real CLI preview, CLI home configuration and visible renderer failure.
 - Real approval IDs within balanced official turns, without a preview model request.
 - Review binding to current title, preview path and hash; original Markdown unchanged.
 - Actual host process termination and fresh startup against the same profile/state.

@@ -1,15 +1,15 @@
+import { accountFlags, assertWechatAccount, assertWechatConfigured, currentWechatAccount } from '../cli/account.ts'
+import type { WechatAccount } from '../cli/account.ts'
+import { creatorCliError, creatorRemoteError, knownCreatorFailure } from '../creator/errors.ts'
 import { PLUGIN_VERSION, UNKNOWN_CLI_VERSION } from '../version.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { JobId, JobOutcome } from '@deepseek-ai/dsh-jobs'
-import type { CredentialEnvironmentName } from '../config.ts'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { CliEnvelope } from '../cli/protocol.ts'
 import { probeCliVersion } from '../cli/gateway.ts'
 import type { CliGateway } from '../cli/gateway.ts'
-import { resolveOperationEnv } from '../security/credentials.ts'
-import type { OperationCredentialServices } from '../security/credentials.ts'
 import type { ArtifactPublicationOwnership, ArtifactStore } from '../workspace/artifact-store.ts'
 import type { ImagePlanStateStore } from '../workspace/image-plan-state.ts'
 import {
@@ -48,7 +48,6 @@ const JOB_OUTPUT_LIMIT_BYTES = 16 * 1024
 const MAX_PLAN_PATHS = 32
 const MAX_BATCH_ITEMS = 128
 const MAX_PLAN_INPUT_BYTES = 1024 * 1024
-const REQUIRED_CREDENTIALS = ['IMAGE_API_KEY', 'WECHAT_APPID', 'WECHAT_SECRET'] as const satisfies readonly CredentialEnvironmentName[]
 
 interface PreparedBatch {
   readonly current: CurrentArticleRevision
@@ -62,8 +61,6 @@ export interface GenerateImagesToolDependencies {
   gateway: CliGateway
   store: ArtifactStore
   state: ImagePlanStateStore
-  credentialRefs: OperationCredentialServices['credentialRefs']
-  credentials: OperationCredentialServices['credentials']
   approval: Pick<Context['approval'], 'request'>
   jobs: Pick<Context['jobs'], 'start' | 'get'>
   imageJobTimeoutMs: number
@@ -82,8 +79,6 @@ export function createGenerateImagesOperation({
   gateway,
   store,
   state,
-  credentialRefs,
-  credentials,
   approval,
   jobs,
   imageJobTimeoutMs,
@@ -104,7 +99,6 @@ export function createGenerateImagesOperation({
   if (typeof gateway.run !== 'function') throw new TypeError('CLI gateway is required')
   if (typeof store.read !== 'function' || typeof store.createExclusive !== 'function') throw new TypeError('artifact store is required')
   if (typeof state.initialize !== 'function' || typeof state.verify !== 'function') throw new TypeError('external image plan state store is required')
-  if (typeof credentials.resolve !== 'function') throw new TypeError('credential resolver is required')
   if (typeof approval.request !== 'function') throw new TypeError('approval service is required')
   if (typeof reportAuditFailure !== 'function') throw new TypeError('image audit failure reporter is required')
   return async (
@@ -122,7 +116,8 @@ export function createGenerateImagesOperation({
       return domainResult({ kind: 'completed' as const, planIds, resultPaths: [...prepared.completedPaths] }, cliVersion)
     }
     if (exec.agent === undefined) throw new SafeGenerateImagesError('fallback image generation requires an active agent')
-    assertConfiguredRefs(credentialRefs)
+    const account = await currentWechatAccount(gateway, exec.signal)
+    await assertWechatConfigured(gateway, account, exec.signal)
     const outcome = await approval.request({
       agent: exec.agent,
       toolName: TOOL_NAME,
@@ -132,12 +127,6 @@ export function createGenerateImagesOperation({
     })
     if (outcome !== 'allowed-once') throw new SafeGenerateImagesError(outcome === 'cancelled' ? 'fallback image generation was cancelled' : 'fallback image generation was not approved')
     exec.signal.throwIfAborted()
-    let resolved: Awaited<ReturnType<typeof resolveOperationEnv>>
-    try { resolved = await resolveOperationEnv(REQUIRED_CREDENTIALS, { credentialRefs, credentials }) }
-    catch { throw new SafeGenerateImagesError('fallback image credentials could not be resolved') }
-    for (const name of REQUIRED_CREDENTIALS) if (resolved.env[name] === undefined) throw new SafeGenerateImagesError('fallback image credentials are incomplete')
-    exec.signal.throwIfAborted()
-
     const owner = exec.agent.id
     const registration = deferred<JobId | undefined>()
     const controller = new AbortController()
@@ -147,7 +136,7 @@ export function createGenerateImagesOperation({
         const jobId = await registration.promise
         if (jobId === undefined) return { status: 'failed', detail: 'registration failed', result: safeJobOutput('failed', prepared.remaining.length, 0, []) }
         return await runBatch({
-          jobId, ownerSession: String(owner), prepared, gateway, store, env: resolved.env, secrets: resolved.secrets,
+          jobId, ownerSession: String(owner), prepared, gateway, store, account,
           signal: controller.signal, imageJobTimeoutMs, imageMaxBytes, imageMaxRedirects,
           imageAcquisitionTimeoutMs, acquire, now,
           ...(claimNonce === undefined ? {} : { claimNonce }),
@@ -182,6 +171,7 @@ export function createGenerateImagesOperation({
     return domainResult({ kind: 'background' as const, jobId, planIds }, cliVersion)
   } catch (error) {
     if (error instanceof SafeGenerateImagesError) throw error
+    if (knownCreatorFailure(error) && !(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw creatorRemoteError(error)
     if (exec.signal.aborted) throw new SafeGenerateImagesError('fallback image generation was cancelled')
     throw new SafeGenerateImagesError('fallback image generation could not be prepared')
   }
@@ -231,8 +221,7 @@ interface RunBatchInput {
   prepared: PreparedBatch
   gateway: CliGateway
   store: ArtifactStore
-  env: Readonly<Record<string, string>>
-  secrets: readonly string[]
+  account: WechatAccount
   signal: AbortSignal
   imageJobTimeoutMs: number
   imageMaxBytes: number
@@ -250,6 +239,7 @@ async function runBatch(input: RunBatchInput): Promise<JobOutcome> {
   const signal = lifetime.signal
   const resultPaths: string[] = []
   let failed = 0
+  let failureDetail: string | undefined
   const snapshotPath = `revisions/${input.prepared.current.revision.id}/image-jobs/${input.jobId}-${randomUUID()}.json`
   const snapshot = encodeCanonical({
     schemaVersion: 1, jobId: input.jobId, sessionId: input.ownerSession,
@@ -264,8 +254,9 @@ async function runBatch(input: RunBatchInput): Promise<JobOutcome> {
       try {
         const resultPath = await processImageItem(input, entry.plan, entry.item, signal)
         resultPaths.push(resultPath)
-      } catch {
+      } catch (error) {
         if (signal.aborted) break
+        if (knownCreatorFailure(error)) failureDetail ??= creatorRemoteError(error).message
         failed += 1
       }
     }
@@ -275,7 +266,7 @@ async function runBatch(input: RunBatchInput): Promise<JobOutcome> {
     if (snapshotOwnership.created) await input.store.removeIfMatching(snapshotPath, sha256(snapshot)).catch(() => undefined)
   }
   if (signal.aborted) return { status: 'killed', detail: 'cancelled', result: safeJobOutput('killed', input.prepared.remaining.length, resultPaths.length, resultPaths) }
-  if (failed > 0 || resultPaths.length !== input.prepared.remaining.length) return { status: 'failed', detail: 'partial failure', result: safeJobOutput('failed', input.prepared.remaining.length, resultPaths.length, resultPaths) }
+  if (failed > 0 || resultPaths.length !== input.prepared.remaining.length) return { status: 'failed', detail: failureDetail ?? 'partial failure', result: safeJobOutput('failed', input.prepared.remaining.length, resultPaths.length, resultPaths) }
   return { status: 'completed', detail: 'all images complete', result: safeJobOutput('completed', input.prepared.remaining.length, resultPaths.length, resultPaths) }
 }
 
@@ -293,9 +284,10 @@ async function processImageItem(input: RunBatchInput, plan: LoadedImagePlan, ite
     if (current.revision.id !== plan.revisionId) throw new Error('article revision changed before image execution')
     const argv = executionArgv(item, current.articleAuthorization.processPath)
     await probeCliVersion(input.gateway, signal)
-    const response = await input.gateway.run(argv, {
-      env: input.env, secrets: input.secrets, signal,
+    const response = await input.gateway.run([...argv, ...accountFlags(input.account)], {
+      signal,
       beforeSpawn: async (spawnSignal) => {
+        await assertWechatAccount(input.gateway, input.account, spawnSignal)
         await planAuthorization.beforeSpawn(spawnSignal)
         if (expectsArticle(item)) await current.articleAuthorization.beforeSpawn(spawnSignal)
       },
@@ -409,7 +401,8 @@ function executionArgv(item: LoadedImagePlanItem, article: string): readonly str
 function expectsArticle(item: LoadedImagePlanItem): boolean { return item.kind !== 'image' || item.preset !== undefined }
 
 function projectImageResponse(response: CliEnvelope, item: LoadedImagePlanItem): { originalUrl: string; mediaId: string; wechatUrl: string } {
-  if (!response.success || response.code !== 'OK' || response.message !== 'Success' || response.schema_version !== 'v1' || response.status !== 'completed' || response.retryable !== false || response.error !== undefined || response.error_details !== undefined || response.next_actions !== undefined) throw new Error('md2wechat image generation did not complete successfully')
+  if (!response.success) throw creatorCliError(response)
+  if (response.code !== 'OK' || response.message !== 'Success' || response.schema_version !== 'v1' || response.status !== 'completed' || response.retryable !== false || response.error !== undefined || response.error_details !== undefined || response.next_actions !== undefined) throw new Error('md2wechat image generation did not complete successfully')
   const data = strictRecord(response.data, 'image response data')
   exactKeys(data, ['prompt', 'original_url', 'media_id', 'wechat_url', 'width', 'height'], 'image response data')
   if (data.prompt !== item.prompt) throw new Error('image response prompt does not match the immutable plan')
@@ -450,7 +443,6 @@ function defaultClaimOwnerIsLive(jobs: Pick<Context['jobs'], 'get'>, claim: Imag
   try { const snapshot = jobs.get(claim.jobId as JobId, owner); return snapshot.status === 'running' || snapshot.status === 'stopping' } catch { return false }
 }
 
-function assertConfiguredRefs(refs: Readonly<Record<string, string>>): void { for (const name of REQUIRED_CREDENTIALS) if (typeof refs[name] !== 'string' || refs[name]!.length === 0) throw new SafeGenerateImagesError('fallback image credentials are not configured') }
 function validatePlanPaths(value: readonly string[]): readonly string[] { if (!Array.isArray(value) || value.length === 0) throw new SafeGenerateImagesError('at least one image plan path is required'); if (value.length > MAX_PLAN_PATHS) throw new SafeGenerateImagesError('too many image plan paths'); if (!value.every(path => typeof path === 'string' && path.length > 0 && path.length <= 1200)) throw new SafeGenerateImagesError('image plan paths must be bounded non-empty strings'); if (new Set(value).size !== value.length) throw new SafeGenerateImagesError('duplicate image plan paths are not allowed'); return [...value] }
 function safePlanLocations(manifestPath: string, planPaths: readonly string[]): readonly string[] { const safeManifest = /^revisions\/[a-f0-9]{64}\/manifest\.json$/u.test(manifestPath) ? [manifestPath] : []; const safePlans = Array.isArray(planPaths) ? planPaths.filter(path => typeof path === 'string' && /^revisions\/[a-f0-9]{64}\/plans\/[a-f0-9]{64}\.json$/u.test(path)) : []; return [...safeManifest, ...safePlans] }
 function assertKnownArguments(value: object, allowed: readonly string[]): void { const keys = new Set(allowed); for (const key of Object.keys(value)) if (!keys.has(key)) throw new SafeGenerateImagesError(`unknown ${TOOL_NAME} argument`) }

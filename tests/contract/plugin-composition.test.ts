@@ -79,7 +79,6 @@ describe('plugin factory composition', () => {
     ctx.provide('fs', {} as never)
     ctx.provide('sandboxPolicy', sandboxPolicyFixture(process.cwd()) as never)
     ctx.provide('approval', { request: async () => 'rejected' } as never)
-    ctx.provide('credentials', { resolve: async () => undefined } as never)
     ctx.provide('jobs', { start() { throw new Error('not used') }, get() { return undefined } } as never)
 
     const stateDir = resolve('/var/lib/dsh-md2wechat-composition-test')
@@ -87,7 +86,6 @@ describe('plugin factory composition', () => {
       binaryPath: resolve('/opt/md2wechat'),
       stateDir,
       artifactsDir: '.plugin-artifacts',
-      layoutBaseUrl: 'https://layout.example.test',
       previewTheme: 'classic',
       previewFontSize: 'large',
       previewBackgroundType: 'grid',
@@ -95,7 +93,6 @@ describe('plugin factory composition', () => {
       imageMaxBytes: 7_654_321,
       imageMaxRedirects: 2,
       imageAcquisitionTimeoutMs: 45_678,
-      credentialRefs: { MD2WECHAT_API_KEY: 'MD2_KEY' },
       safeReadRetries: 0,
     })
     disposers.push(() => fiber.dispose())
@@ -127,13 +124,11 @@ describe('plugin factory composition', () => {
     expect((draft.state as { stateDir: string }).stateDir).toBe(stateDir)
     expect((start.store as { rootRelative: string }).rootRelative).toBe('.plugin-artifacts')
     expect(start.workspace).toBe(process.cwd())
-    expect(preview.layoutBaseUrl).toBe('https://layout.example.test')
     expect(exported.previewTheme).toBe('classic')
     expect(draft.previewFontSize).toBe('large')
     expect(generate.imageJobTimeoutMs).toBe(123_456)
     expect(generate.imageMaxBytes).toBe(7_654_321)
     expect(generate.imageMaxRedirects).toBe(2)
     expect(generate.imageAcquisitionTimeoutMs).toBe(45_678)
-    expect(generate.credentialRefs).toBe(preview.credentialRefs)
   })
 })

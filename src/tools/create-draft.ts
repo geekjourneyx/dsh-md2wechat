@@ -1,3 +1,5 @@
+import { accountFlags, assertWechatAccount, assertWechatConfigured, currentWechatAccount, isWechatKeyRefusal } from '../cli/account.ts'
+import { creatorCliError, knownCreatorFailure } from '../creator/errors.ts'
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -6,14 +8,12 @@ import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import { probeCliVersion } from '../cli/gateway.ts'
 import type { CliGateway } from '../cli/gateway.ts'
 import type { CliEnvelope } from '../cli/protocol.ts'
-import type { OperationCredentialServices } from '../security/credentials.ts'
-import { resolveOperationEnv } from '../security/credentials.ts'
 import type { ArtifactStore } from '../workspace/artifact-store.ts'
 import { DraftStateStore } from '../workspace/draft.ts'
 import { ImagePlanStateStore } from '../workspace/image-plan-state.ts'
 import { encodeCanonical, imageResultPath, loadImagePlan, loadVerifiedImageResult } from '../workspace/images.ts'
 import type { LoadedImagePlan, PersistedImageResult } from '../workspace/images.ts'
-import { preflightCurrentPreview, validateCurrentPreview } from '../workspace/preview.ts'
+import { preflightCurrentPreview, previewSigningKey, validateCurrentPreview } from '../workspace/preview.ts'
 import type { PreviewReceipt } from '../workspace/preview.ts'
 import { appendOperation } from '../workspace/revision.ts'
 import { PLUGIN_VERSION } from '../version.ts'
@@ -32,9 +32,6 @@ export interface DraftToolDependencies {
   store: ArtifactStore
   state: DraftStateStore
   imagePlanState: ImagePlanStateStore
-  layoutBaseUrl: string
-  credentialRefs: OperationCredentialServices['credentialRefs']
-  credentials: OperationCredentialServices['credentials']
   approval: Pick<Context['approval'], 'request'>
   previewTheme: string
   previewFontSize: 'small' | 'medium' | 'large'
@@ -69,43 +66,43 @@ export function createDraftOperation(dependencies: DraftToolDependencies) {
         if (authority.status === 'completed') return await replayCompleted(dependencies.store, preparedBefore, authority.resultDigest, exec.signal)
         if (authority.status === 'started') throw new SafeDraftError('draft outcome unknown; automatic retry is permanently blocked')
         if (exec.agent === undefined) throw new SafeDraftError('WeChat draft creation requires an active agent')
-        const approval = await dependencies.approval.request({ agent: exec.agent, toolName: TOOL_NAME, callId: exec.callId, reason: 'Create one unpublished WeChat draft using already-uploaded body images and cover; this does not mass-send or publish.', signal: exec.signal })
+        const account = await currentWechatAccount(dependencies.gateway, exec.signal)
+        await assertWechatConfigured(dependencies.gateway, account, exec.signal)
+        const approval = await dependencies.approval.request({ agent: exec.agent, toolName: TOOL_NAME, callId: exec.callId, reason: `Create one unpublished WeChat draft for ${account.appid} using already-uploaded body images and cover; this does not mass-send or publish.`, signal: exec.signal })
         assertApproved(approval)
-        const names = ['MD2WECHAT_API_KEY', 'WECHAT_APPID', 'WECHAT_SECRET'] as const
-        for (const name of names) if (dependencies.credentialRefs[name] === undefined) throw new SafeDraftError(`${name} is not configured for WeChat draft creation`)
-        const resolved = await resolveOperationEnv(names, dependencies)
-        const md2wechatKey = resolved.env.MD2WECHAT_API_KEY
-        if (md2wechatKey === undefined || resolved.env.WECHAT_APPID === undefined || resolved.env.WECHAT_SECRET === undefined) throw new SafeDraftError('WeChat draft credentials are incomplete')
         const currentInputs = await preparePreviewInputs(dependencies.store, args.manifestPath, exec.signal)
         const current = await validateCurrentPreview(dependencies.store, {
-          snapshotInput: previewSnapshotInputFor(currentInputs, dependencies.layoutBaseUrl, dependencies.credentialRefs.MD2WECHAT_API_KEY!, md2wechatKey, dependencies.previewTheme, dependencies.previewFontSize, dependencies.previewBackgroundType, await probeCliVersion(dependencies.gateway, exec.signal)),
-          credentialValue: md2wechatKey, now: validNow(dependencies.now), signal: exec.signal,
+          snapshotInput: previewSnapshotInputFor(currentInputs, dependencies.previewTheme, dependencies.previewFontSize, dependencies.previewBackgroundType, await probeCliVersion(dependencies.gateway, exec.signal)),
+          signingKey: previewSigningKey, now: validNow(dependencies.now), signal: exec.signal,
         })
         if (current.receipt.id !== args.previewReceiptId || currentInputs.contentId !== preparedBefore.prepared.contentId) throw new SafeDraftError('draft inputs changed after approval')
         const prepared = await prepareDraft(dependencies, args.manifestPath, args.previewReceiptId, planPaths, exec.signal)
         if (prepared.operationId !== preparedBefore.operationId || sha256(prepared.request) !== sha256(preparedBefore.request)) throw new SafeDraftError('draft inputs changed after approval')
         await dependencies.store.writeIdenticalOrNew(prepared.requestPath, prepared.request, exec.signal)
         const requestAuthorization = await dependencies.store.authorizeRead(prepared.requestPath, sha256(prepared.request), exec.signal)
-        const runtime = await dependencies.state.prepareRuntime(dependencies.store, prepared.operationId, exec.signal)
-        await dependencies.state.start(dependencies.store, prepared.operationId, exec.signal)
-        const response = await dependencies.gateway.run(['create_draft', requestAuthorization.processPath, '--json'], {
-          cwd: runtime, signal: exec.signal, secrets: resolved.secrets,
-          env: {
-            MD2WECHAT_API_KEY: md2wechatKey, WECHAT_APPID: resolved.env.WECHAT_APPID, WECHAT_SECRET: resolved.env.WECHAT_SECRET,
-            WECHAT_ACCOUNT: '', WECHAT_PROXY_URL: '', HOME: runtime, USERPROFILE: runtime,
-            XDG_CONFIG_HOME: runtime, APPDATA: runtime, LOCALAPPDATA: runtime,
+        const response = await dependencies.gateway.run(['create_draft', requestAuthorization.processPath, ...accountFlags(account), '--json'], {
+          signal: exec.signal,
+          beforeSpawn: async signal => {
+            await requestAuthorization.beforeSpawn(signal)
+            await assertWechatAccount(dependencies.gateway, account, signal)
+            await dependencies.state.start(dependencies.store, prepared.operationId, signal)
           },
-          beforeSpawn: async signal => { await requestAuthorization.beforeSpawn(signal); await dependencies.state.validateEmptyRuntime(runtime, signal) },
         })
+        if (isWechatKeyRefusal(response)) {
+          await dependencies.state.releaseRejected(dependencies.store, prepared.operationId)
+          throw creatorCliError(response)
+        }
+        if (!response.success && response.code === 'CONFIG_INVALID') throw creatorCliError(response)
         const projected = projectDraftResponse(response)
         const resultRecord = encodeCanonical({ schemaVersion: 1, operationId: prepared.operationId, revisionId: prepared.prepared.current.revision.id, previewReceiptId: prepared.receipt.id, requestPath: prepared.requestPath, requestSha256: sha256(prepared.request), draftId: projected.draftId, ...(projected.draftUrl === undefined ? {} : { draftUrl: projected.draftUrl }), pluginVersion: PLUGIN_VERSION, cliVersion: prepared.receipt.cliVersion, createdAt: validNow(dependencies.now).toISOString() })
         await dependencies.store.writeIdenticalOrNew(prepared.resultPath, resultRecord, exec.signal)
         const resultDigest = sha256(resultRecord)
         await dependencies.state.complete(dependencies.store, prepared.operationId, resultDigest, exec.signal)
-        try { await appendOperation(dependencies.store, prepared.prepared.current.revision, { operation: 'create_draft', createdAt: validNow(dependencies.now).toISOString(), details: { previewReceiptId: prepared.receipt.id, draftResultPath: prepared.resultPath, operationId: prepared.operationId } }, resolved.secrets) } catch { try { dependencies.reportAuditFailure('WeChat draft operation history could not be recorded') } catch { /* advisory reporter cannot revoke committed remote success */ } }
+        try { await appendOperation(dependencies.store, prepared.prepared.current.revision, { operation: 'create_draft', createdAt: validNow(dependencies.now).toISOString(), details: { previewReceiptId: prepared.receipt.id, draftResultPath: prepared.resultPath, operationId: prepared.operationId } }, []) } catch { try { dependencies.reportAuditFailure('WeChat draft operation history could not be recorded') } catch { /* advisory reporter cannot revoke committed remote success */ } }
         return draftOutput(prepared, projected.draftId, projected.draftUrl)
       } catch (error) {
         if (exec.signal.aborted || error instanceof DraftCancelledError) throw new Error('WeChat draft creation cancelled')
+        if (knownCreatorFailure(error)) throw error
         if (error instanceof SafeDraftError) throw new Error(error.message)
         throw new Error('WeChat draft creation failed')
       }
@@ -114,7 +111,7 @@ export function createDraftOperation(dependencies: DraftToolDependencies) {
 
 /**
  * Create one idempotent unpublished WeChat draft tool.
- * @param dependencies - Gateway, storage authorities, preview configuration, credentials, approval, and audit services.
+ * @param dependencies - Gateway, storage authorities, preview configuration, approval, and audit services.
  * @returns Registry-ready typed DSH tool.
  */
 export function createDraftTool(dependencies: DraftToolDependencies) {
@@ -164,8 +161,7 @@ async function prepareDraft(dependencies: DraftToolDependencies, manifestPath: s
   const finalizedHtml = finalizeHtml(preflight.receipt, results, preflight.receipt.previewHtmlSha256, await dependencies.store.read(preflight.htmlPath, signal))
   const workspaceIdentity = sha256Text(await dependencies.store.canonicalIdentity('revisions', signal))
   const identityMaterial = {
-    workspaceIdentity, revisionId: prepared.current.revision.id, credentialReferences: ['MD2WECHAT_API_KEY', 'WECHAT_APPID', 'WECHAT_SECRET'].map(name => sha256Text(`${name}\0${dependencies.credentialRefs[name] ?? ''}`)),
-    receiptId: preflight.receipt.id, accountProvenance: preflight.receipt.accountProvenance, originalHtmlSha256: preflight.receipt.previewHtmlSha256, finalHtmlSha256: sha256(finalizedHtml), metadata: preflight.receipt.metadata,
+    workspaceIdentity, receiptId: preflight.receipt.id, accountProvenance: preflight.receipt.accountProvenance, originalHtmlSha256: preflight.receipt.previewHtmlSha256, finalHtmlSha256: sha256(finalizedHtml), metadata: preflight.receipt.metadata,
     cover: { planId: coverEntries[0]!.result.planId, itemId: coverEntries[0]!.result.itemId, mediaId: coverEntries[0]!.result.mediaId, resultSha256: coverEntries[0]!.resultSha256 },
     results: results.map(entry => ({ planId: entry.plan.planId, planSha256: entry.plan.contentSha256, itemId: entry.result.itemId, targetPath: entry.result.targetPath, sha256: entry.result.sha256, mediaId: entry.result.mediaId, wechatUrl: entry.result.wechatUrl, resultSha256: entry.resultSha256 })), pluginVersion: PLUGIN_VERSION, cliVersion: preflight.receipt.cliVersion,
   }

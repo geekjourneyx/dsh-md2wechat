@@ -27,14 +27,16 @@ if(options['simulate-writes']){binary=join(runRoot,'write-bridge.mjs');const tem
 const fixture=join(runRoot,'fixture-plugin.mjs');for(const file of ['fixture-plugin.mjs','support.mjs'])await copyFile(join(dirname(fileURLToPath(import.meta.url)),file),join(runRoot,file));
 const fixtureControl=join(runRoot,'fixture-control.json');await writeFile(fixtureControl,JSON.stringify({sequence:0,mode:'workspace-write'}));
 const fixtureResult=join(logs,'trajectory.json');const patch=join(runRoot,'fixture.patch.yml');await writeFile(patch,`- id: dsh-md2wechat
-  config: ${JSON.stringify({binaryPath:binary,layoutBaseUrl:api,stateDir:join(runRoot,'private'),enableWechatWriteTools:!!options['simulate-writes'],enableFallbackImageTool:false,credentialRefs:{MD2WECHAT_API_KEY:'MD2WECHAT_API_KEY',WECHAT_APPID:'WECHAT_APPID',WECHAT_SECRET:'WECHAT_SECRET'}})}
+  config: ${JSON.stringify({binaryPath:binary,stateDir:join(runRoot,'private'),enableWechatWriteTools:!!options['simulate-writes'],enableFallbackImageTool:false})}
 - insert:\n    - id: md2wechat-e2e-fixture\n      name: ${JSON.stringify(pathToFileURL(fixture).href)}\n`);
-const baseEnv={PATH:process.env.PATH,HOME:home,DSH_HOME:join(runRoot,'dsh-home'),TMPDIR:join(runRoot,'tmp'),DSH_TELEMETRY_DISABLED:'1',DSH_PERMISSION_MODE:'workspace-write',MD2WECHAT_BINARY_PATH:binary,WECHAT_APPID:'fixture-appid',WECHAT_SECRET:'fixture-secret',MD2WECHAT_API_KEY:'fixture-local-key',MD2WECHAT_BASE_URL:'http://127.0.0.1:1',E2E_HOST_ROOT:options.host,E2E_WORKSPACE:workspace,E2E_SOURCE:source,E2E_OUTSIDE_SOURCE:outside,E2E_FIXTURE_RESULT:fixtureResult,E2E_STATE_DIR:join(runRoot,'private'),E2E_FIXTURE_STATE:join(runRoot,'fixture-state.json'),E2E_FIXTURE_CONTROL:fixtureControl,NO_PROXY:'127.0.0.1,localhost'};
+const baseEnv={PATH:process.env.PATH,HOME:home,DSH_HOME:join(runRoot,'dsh-home'),TMPDIR:join(runRoot,'tmp'),DSH_TELEMETRY_DISABLED:'1',DSH_PERMISSION_MODE:'workspace-write',MD2WECHAT_BINARY_PATH:binary,E2E_HOST_ROOT:options.host,E2E_WORKSPACE:workspace,E2E_SOURCE:source,E2E_OUTSIDE_SOURCE:outside,E2E_FIXTURE_RESULT:fixtureResult,E2E_STATE_DIR:join(runRoot,'private'),E2E_FIXTURE_STATE:join(runRoot,'fixture-state.json'),E2E_FIXTURE_CONTROL:fixtureControl,NO_PROXY:'127.0.0.1,localhost'};
 if(options['fixture-only'])baseEnv.E2E_TOOL='md2wechat_start_article';
-// Deliberately wrong loopback config must lose to the signed plugin endpoint.
-// No real account keys or external endpoints exist in this profile.
-await mkdir(join(home,'.config','md2wechat'),{recursive:true});await writeFile(join(home,'.config','md2wechat','config.yaml'),`api:\n  md2wechat_key: fixture-local-key\n  md2wechat_base_url: http://127.0.0.1:1\n`);
-await mkdir(join(workspace,'.md2wechat'),{recursive:true});await writeFile(join(workspace,'.md2wechat','config.yaml'),'api:\n  md2wechat_key: fixture-local-key\n  md2wechat_base_url: http://127.0.0.1:1\n');
+// Only the CLI's home config supplies the fixture credentials and renderer.
+const cliConfig = join(home,'.config','md2wechat','config.yaml');
+const cliConfigText = `api:\n  md2wechat_key: fixture-local-key\n  md2wechat_base_url: ${api}\nwechat:\n  default_account: editorial\n  accounts:\n    editorial:\n      appid: fixture-appid\n      secret: fixture-secret\n`;
+await mkdir(dirname(cliConfig),{recursive:true});
+await writeFile(cliConfig,cliConfigText);
+await writeFile(join(workspace,'md2wechat.yaml'),'api:\n  md2wechat_key: untrusted-workspace-value\n  md2wechat_base_url: http://127.0.0.1:1\n');
 const cli=join(options.host,'node_modules/@deepseek-ai/dsh/lib/bin.js');
 const installEnv={...baseEnv};for(const key of ['HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy','NODE_USE_ENV_PROXY','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_STATE_HOME'])if(process.env[key])installEnv[key]=process.env[key];
 const report={runRoot,externalWrites:options['simulate-writes']?'simulated-no-WeChat-network':'disabled',packageSha256:createHash('sha256').update(await readFile(options.package)).digest('hex'),hostVersion:JSON.parse(await readFile(join(options.host,'node_modules/@deepseek-ai/dsh/package.json'))).version,checks:{},browser:options.browser?'pending':'not-requested'};
@@ -59,7 +61,15 @@ try{
  const missing=await rpc('md2wechat/get',{articleId:trajectory.articleId});assert.equal(missing.ok,false);report.checks.missingSessionDenied=true;
  const theme=view.themes.find(t=>t.name!==view.theme)?.name;assert.ok(theme);let result=await rpc('md2wechat/dispatch',{...identity,version:view.version,action:{type:'select-theme',theme}});assert.equal(result.ok,true,JSON.stringify(result));const oldVersion=view.version;view=result.value;assert.equal(view.theme,theme);report.checks.themeSelection=true;
  result=await rpc('md2wechat/dispatch',{...identity,version:oldVersion,action:{type:'review-current',publicationTitle:view.publicationTitle,previewPath:view.preview.path,previewSha256:view.preview.sha256}});assert.equal(result.ok,false,'stale version accepted');report.checks.staleVersionDenied=true;
- result=await rpc('md2wechat/dispatch',{...identity,version:view.version,action:{type:'refresh-preview'}});assert.equal(result.ok,true,JSON.stringify(result));view=result.value;assert.equal(view.preview.status,'ready',JSON.stringify(view));assert.ok(requestLog.length>=1,'real CLI did not call loopback renderer');report.checks.realCliPreview=true;report.checks.signedEndpointOverridesAmbient=true;
+ await writeFile(cliConfig,cliConfigText.replace('  md2wechat_key: fixture-local-key\n',''));
+ const missingKey=await rpc('md2wechat/dispatch',{...identity,version:view.version,action:{type:'refresh-preview'}});
+ assert.equal(missingKey.ok,true);
+ assert.match(missingKey.value.preview.message,/缺少排版密钥/u);
+ assert.equal(requestLog.length,0,'missing key attempted an external request');
+ report.checks.missingCliKeyGuidance=true;
+ await writeFile(cliConfig,cliConfigText);
+ view=missingKey.value;
+ result=await rpc('md2wechat/dispatch',{...identity,version:view.version,action:{type:'refresh-preview'}});assert.equal(result.ok,true,JSON.stringify(result));view=result.value;assert.equal(view.preview.status,'ready',JSON.stringify(view));assert.ok(requestLog.length>=1,'real CLI did not call loopback renderer');report.checks.realCliPreview=true;report.checks.cliHomeConfigAndWorkspaceIsolation=true;
  const afterPreview=JSON.parse(await readFile(fixtureResult,'utf8'));
  assert.equal(afterPreview.modelRequests,trajectory.modelRequests,'preview unexpectedly requested model');report.checks.previewNoModelRequest=true;
  assert.equal(afterPreview.events.filter(e=>e.type==='approval/asked').length,trajectory.events.filter(e=>e.type==='approval/asked').length,'preview unexpectedly requested approval');
@@ -86,7 +96,12 @@ try{
   await action({type:'refresh-preview'});assert.equal(view.preview.status,'ready',JSON.stringify(view));
   assert.equal(view.preview.assets.length,0,'portable preview should not require external local assets');const portableBytes=await readFile(join(workspace,view.preview.path));assert.ok(portableBytes.toString().includes('data:image/png;base64,'),'local preview image is not portable');
   await action({type:'review-current',publicationTitle:view.publicationTitle,previewPath:view.preview.path,previewSha256:view.preview.sha256});await action({type:'export-html',destination:'exports/local-portable.html'});assert.deepEqual(await readFile(join(workspace,'exports/local-portable.html')),portableBytes);assert.equal((await readFile(bridgeLog,'utf8')).trim(),'','local export unexpectedly uploaded assets');report.checks.localImageExportPortableWithoutUpload=true;
-  await action({type:'prepare-delivery'});assert.equal(view.preparedForDraft,true);assert.equal(view.reviewed,false);
+  await writeFile(cliConfig,cliConfigText.replace('  md2wechat_key: fixture-local-key\n',''));
+  const refused=await rpc('md2wechat/dispatch',{...identity,version:view.version,action:{type:'prepare-delivery'}});
+  assert.equal(refused.ok,false);assert.match(JSON.stringify(refused),/缺少排版密钥/u);
+  assert.equal((await readFile(bridgeLog,'utf8')).trim(),'','missing key must not upload images');
+  await writeFile(cliConfig,cliConfigText);
+  await action({type:'prepare-delivery'});assert.equal(view.preparedForDraft,true);assert.equal(view.reviewed,false);report.checks.missingKeyDeliveryRecovery=true;
   const finalBytes=await readFile(join(workspace,view.preview.path));assert.equal(sha(finalBytes),view.preview.sha256);
   await action({type:'review-current',publicationTitle:view.publicationTitle,previewPath:view.preview.path,previewSha256:view.preview.sha256});await action({type:'export-html',destination:'exports/final.html'});
   assert.deepEqual(await readFile(join(workspace,'exports/final.html')),finalBytes);

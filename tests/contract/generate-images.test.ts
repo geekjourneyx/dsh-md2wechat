@@ -56,6 +56,7 @@ class Gateway implements CliGateway {
   mutate?: (response: CliEnvelope) => CliEnvelope
   resolve(): Promise<string> { return Promise.resolve('/fixture/md2wechat') }
   async run(argv: readonly string[], options?: CliRunOptions): Promise<CliEnvelope> {
+    if (argv[0] === 'config' || argv[0] === 'doctor') return { success: true, code: 'WECHAT_ACCOUNTS_SHOWN', message: 'OK', schema_version: 'v1', status: 'completed', retryable: false, data: { current: { name: '', appid: 'wx-test' }, checks: [{ id: 'wechat.config', status: 'pass' }] } }
     if (options?.beforeSpawn !== undefined) await options.beforeSpawn(options.signal ?? new AbortController().signal)
     this.calls.push({ argv: [...argv], options })
     const command = argv[0]!
@@ -147,8 +148,7 @@ describe('md2wechat_generate_images', () => {
   }
 
   function dependencies(gateway: CliGateway, selectedStore = store, reportAuditFailure: (message: string) => void = () => {}) {
-    return { gateway, store: selectedStore, state: new ImagePlanStateStore(stateDir), credentialRefs: { IMAGE_API_KEY: 'IMAGE_API_KEY', WECHAT_APPID: 'WECHAT_APPID', WECHAT_SECRET: 'WECHAT_SECRET' },
-      credentials: { resolve(ref: string) { resolved.push(ref); return Promise.resolve({ value: `secret-${ref}`, source: 'test' }) } },
+    return { gateway, store: selectedStore, state: new ImagePlanStateStore(stateDir),
       approval: { request(request: Record<string, unknown>) { approvals.push(request); return Promise.resolve(approval) } },
       jobs: { start(spec: JobStart) { starts.push(spec); hooks = spec.run(); return 'md2wechat-image-1' as JobId }, get() { throw new Error('not live') } },
       imageJobTimeoutMs: 5000, imageMaxBytes: 1024, imageMaxRedirects: 2, imageAcquisitionTimeoutMs: 1000,
@@ -178,7 +178,7 @@ describe('md2wechat_generate_images', () => {
     const attemptsPath = join(temporary, 'generation-attempts')
     const completed = { success: true, code: 'OK', message: 'Success', schema_version: 'v1', status: 'completed', retryable: false }
     const original = `#!/usr/bin/env node
-console.log(JSON.stringify({ ...${JSON.stringify(completed)}, data: process.argv[2] === 'version' ? { version: '3.8.0' } : { commands: ${JSON.stringify(REQUIRED_CLI_COMMANDS)} } }))
+console.log(JSON.stringify({ ...${JSON.stringify(completed)}, data: process.argv[2] === 'version' ? { version: '3.8.0' } : process.argv[2] === 'config' ? { current: { name: '', appid: 'wx-test' } } : process.argv[2] === 'doctor' ? { checks: [{ id: 'wechat.config', status: 'pass' }] } : { commands: ${JSON.stringify(REQUIRED_CLI_COMMANDS)} } }))
 `
     const replacement = `#!/usr/bin/env node
 import { appendFile, writeFile } from 'node:fs/promises'
@@ -217,14 +217,14 @@ console.log(${JSON.stringify(JSON.stringify({ ...completed, data: {
     }
   })
 
-  it('asks once, resolves exactly three credentials, returns an owner-scoped job and publishes a verified result', async () => {
+  it('asks once, uses CLI configuration, returns an owner-scoped job and publishes a verified result', async () => {
     const gateway = new Gateway(); const tool = createGenerateImagesTool(dependencies(gateway)); const result = await tool.execute({ manifestPath, planPaths: [planPath] }, exec())
     expect(result).toMatchObject({ kind: 'background', jobId: 'md2wechat-image-1', planIds: [basename(planPath, '.json')] })
     expect(gateway.calls).toHaveLength(0)
     expect(approvals).toHaveLength(1); expect(String(approvals[0]!.reason)).toContain('upload each generated image to WeChat material storage')
-    expect(resolved).toEqual(['IMAGE_API_KEY', 'WECHAT_APPID', 'WECHAT_SECRET']); expect(starts[0]).toMatchObject({ kind: 'md2wechat-image', owner: agent.id, outputLimitBytes: 16384 })
+    expect(starts[0]).toMatchObject({ kind: 'md2wechat-image', owner: agent.id, outputLimitBytes: 16384 })
     const outcome = await hooks!.done; expect(outcome).toMatchObject({ status: 'completed', detail: 'all images complete' }); expect(JSON.stringify(outcome)).not.toContain('secret-'); expect(JSON.stringify(outcome)).not.toContain('images.example')
-    expect(gateway.calls[0]!.argv).toEqual(['generate_image', 'Hero raw', '--json']); expect(gateway.calls[0]!.options).toMatchObject({ env: { IMAGE_API_KEY: 'secret-IMAGE_API_KEY', WECHAT_APPID: 'secret-WECHAT_APPID', WECHAT_SECRET: 'secret-WECHAT_SECRET' }, secrets: ['secret-IMAGE_API_KEY', 'secret-WECHAT_APPID', 'secret-WECHAT_SECRET'] })
+    expect(gateway.calls[0]!.argv).toEqual(['generate_image', 'Hero raw', '--json']); expect(gateway.calls[0]!.options?.env).toBeUndefined()
     const planId = basename(planPath, '.json'); const resultPath = `revisions/${revisionId}/image-results/${planId}/hero.json`; const persisted = JSON.parse(decoder.decode(await store.read(resultPath))) as Record<string, unknown>
     expect(persisted).toMatchObject({ planId, itemId: 'hero', targetPath: `revisions/${revisionId}/images/hero.png`, remoteUrl: 'https://images.example/result.png', mediaId: 'media-safe' }); expect(persisted.sha256).toBe(createHash('sha256').update(png).digest('hex')); expect(Array.from(await store.read(`revisions/${revisionId}/images/hero.png`))).toEqual(Array.from(png))
     const claimDirectory = dirname(store.resolve(`revisions/${revisionId}/image-claims/targets/placeholder`)); await expect(import('node:fs/promises').then(fs => fs.readdir(claimDirectory))).resolves.toEqual([])
@@ -459,7 +459,6 @@ console.log(${JSON.stringify(JSON.stringify({ ...completed, data: {
     const deps = dependencies(new Gateway()); deps.jobs.start = () => { throw new Error('/private/secret/provider') }
     const tool = createGenerateImagesTool(deps)
     await expect(tool.execute({ manifestPath, planPaths: [planPath] }, exec())).rejects.toThrow('could not be started')
-    expect(resolved).toEqual(['IMAGE_API_KEY', 'WECHAT_APPID', 'WECHAT_SECRET'])
     await new Promise(resolve => setImmediate(resolve))
     expect(starts).toHaveLength(0)
   })

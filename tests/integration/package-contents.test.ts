@@ -129,7 +129,6 @@ describe('packed plugin artifact', () => {
       ctx.provide('fs', {})
       ctx.provide('sandboxPolicy', (${sandboxPolicyFixture.toString()})(process.cwd()))
       ctx.provide('approval', { request: async () => 'rejected' })
-      ctx.provide('credentials', { resolve: async () => undefined })
       ctx.provide('jobs', { start() { throw new Error('not used') }, get() { return undefined } })
       const names = ['md2wechat_doctor','md2wechat_start_article','md2wechat_improve_article','md2wechat_plan_images','md2wechat_preview','md2wechat_export','md2wechat_create_draft','md2wechat_generate_images','md2wechat_open_workspace','md2wechat_propose_changes','md2wechat_import_creator_image','md2wechat_generate_creator_images']
       const fiber = await ctx.plugin(plugin, { binaryPath: '/opt/md2wechat', stateDir: '/var/lib/dsh-md2wechat-packed-test', safeReadRetries: 0 })

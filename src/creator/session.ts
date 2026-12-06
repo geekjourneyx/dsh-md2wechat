@@ -122,7 +122,11 @@ export class CreatorSession {
     if (requireCapacity && this.imageBatch.candidateIds.size + (this.imageRequest.kind === 'cover' ? 3 : 1) > this.imageRequest.expected) throw new Error(`本轮需要 ${this.imageRequest.expected} 张图片，当前剩余空间不足以执行备用生成；请先发起新一轮请求。`)
     return { ...this.imageRequest, candidateIds: [...this.imageRequest.candidateIds] }
   }
-  failImages(id: string): void { if (this.imageRequest?.id === id) this.imageRequest.status = 'error' }
+  failImages(id: string, message?: string): void {
+    if (this.imageRequest?.id !== id) return
+    this.imageRequest.status = 'error'
+    if (message) this.imageRequest.message = message
+  }
   addImage(version: number, requestId: string, candidate: ImageCandidate): void {
     const request = this.imageRequestFor(version, requestId)
     if (candidate.revisionId !== this.revision.id || candidate.kind !== request.kind) throw new Error('图片不属于当前文章请求。')

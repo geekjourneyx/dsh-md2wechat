@@ -6,7 +6,6 @@ import { createUiApproval } from './ui-approval.ts'
 import { importMarkdown, importImageBytes } from './import-source.ts'
 import { bindLegacyRevision, discoverLegacyRevisions } from './legacy.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { creatorImageProvider } from './image-provider.ts'
 import { preflightCurrentPreview } from '../workspace/preview.ts'
 import { createCreatorDelivery } from './delivery.ts'
 import type { DraftStateStore } from '../workspace/draft.ts'
@@ -80,7 +79,7 @@ export function creatorOperations(ctx: Context, config: ResolvedConfig, gateway:
       agent, signal, callId: `creator-${randomUUID()}` as ToolRunContext['callId'],
     })
     const uiApproval = createUiApproval(ctx.approval, turns)
-    const delivery = createCreatorDelivery({ store, gateway: scopedGateway, state: draftState, approval: uiApproval, credentialRefs: config.credentialRefs, credentials: ctx.credentials, layoutBaseUrl: config.layoutBaseUrl, previewFontSize: config.previewFontSize, previewBackgroundType: config.previewBackgroundType })
+    const delivery = createCreatorDelivery({ store, gateway: scopedGateway, state: draftState, approval: uiApproval, previewFontSize: config.previewFontSize, previewBackgroundType: config.previewBackgroundType })
     const operations: CreatorOperations = {
       async inspect(revision, theme, cover, signal) {
         const current = await loadCurrentArticleRevision(store, revision.manifestPath, signal)
@@ -174,19 +173,12 @@ export function creatorOperations(ctx: Context, config: ResolvedConfig, gateway:
       },
       async generateImages(revision, kind, context, signal, requestId) {
         if (!config.enableWechatWriteTools || !config.enableFallbackImageTool) throw new Error('备用生图未启用，请使用当前宿主图片能力或提供本地图片。')
-        const provider = creatorImageProvider(process.env)
         const prompt = `${revision.title}\n${context}`
         const requestKey = createHash('sha256').update(requestId).digest('hex').slice(0, 24)
         const images = kind === 'cover' ? createCoverRequests(revision.id, prompt).map(item => ({ ...item, id: `${item.id}-${requestKey}`, targetPath: `images/${item.id}-${requestKey}.png` })) : [{ id: `body-${requestKey}`, kind: 'image' as const, prompt, targetPath: `images/body-${requestKey}.png` }]
         const plan = await createPlanImagesOperation({ gateway: scopedGateway, store, state: imagePlanState })({ manifestPath: revision.manifestPath, images }, { signal })
-        const runtime = await draftState.prepareRuntime(store, createHash('sha256').update(`creator-image-runtime/v1:${agent.id}:${requestId}`).digest('hex'), signal)
-        const imageGateway: CliGateway = { resolve: signal => scopedGateway.resolve(signal), run: (argv, options = {}) => scopedGateway.run(argv, {
-          ...options, cwd: runtime, env: { ...options.env, ...provider.env, WECHAT_ACCOUNT: '', WECHAT_PROXY_URL: '', HOME: runtime, USERPROFILE: runtime, XDG_CONFIG_HOME: runtime, APPDATA: runtime, LOCALAPPDATA: runtime },
-          beforeSpawn: async signal => { await draftState.validateEmptyRuntime(runtime, signal); await options.beforeSpawn?.(signal) },
-        }) }
-        const imageApproval: typeof ctx.approval = { request: request => ctx.approval.request({ ...request, reason: `${request.reason} Image provider origin: ${provider.origin}. Model and provider configuration come from the host environment, not this article directory.` }) } as typeof ctx.approval
         const observed = observeCreatorImageJob(ctx.jobs)
-        const result = await createGenerateImagesOperation({ gateway: imageGateway, store, state: imagePlanState, credentialRefs: config.credentialRefs, credentials: ctx.credentials, approval: imageApproval, jobs: observed.jobs, imageJobTimeoutMs: config.imageJobTimeoutMs, imageMaxBytes: config.imageMaxBytes, imageMaxRedirects: config.imageMaxRedirects, imageAcquisitionTimeoutMs: config.imageAcquisitionTimeoutMs, reportAuditFailure })({ manifestPath: revision.manifestPath, planPaths: [plan.planPath] }, execution(signal))
+        const result = await createGenerateImagesOperation({ gateway: scopedGateway, store, state: imagePlanState, approval: uiApproval, jobs: observed.jobs, imageJobTimeoutMs: config.imageJobTimeoutMs, imageMaxBytes: config.imageMaxBytes, imageMaxRedirects: config.imageMaxRedirects, imageAcquisitionTimeoutMs: config.imageAcquisitionTimeoutMs, reportAuditFailure })({ manifestPath: revision.manifestPath, planPaths: [plan.planPath] }, execution(signal))
         return { ...result, ...(result.kind === 'background' ? { completion: observed.completion } : {}), sourcePaths: images.map(image => `${config.artifactsDir}/revisions/${revision.id}/${image.targetPath}`) }
       },
       async exportHtml(revision, theme, proof, destination, signal) {
@@ -229,8 +221,8 @@ export function creatorOperations(ctx: Context, config: ResolvedConfig, gateway:
       },
       async preview(revision, theme, signal) {
         const result = await createPreviewOperation({
-          gateway: scopedGateway, store, layoutBaseUrl: config.layoutBaseUrl,
-          credentialRefs: config.credentialRefs, credentials: ctx.credentials, approval: uiApproval,
+          gateway: scopedGateway, store,
+          approval: uiApproval,
           previewTheme: theme, previewFontSize: config.previewFontSize, previewBackgroundType: config.previewBackgroundType,
           reportAuditFailure,
         }, 'user-interface')({ manifestPath: revision.manifestPath }, execution(signal))
@@ -257,7 +249,7 @@ export function observeCreatorImageJob(registry: Pick<Context['jobs'], 'start' |
       const hooks = spec.run(handle)
       void hooks.done.then(outcome => {
         if (outcome.status === 'completed') resolve()
-        else reject(new Error('后台图片处理未完成，请重试。'))
+        else reject(new Error(outcome.detail ?? '后台图片处理未完成。'))
       }, reject)
       return hooks
     } }),
