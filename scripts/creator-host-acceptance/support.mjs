@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 /** Dispatch boundary probes through the host's public executor, without retrying failures. */
 export async function executeFixtureTool(tools, input) {
-  if (typeof tools.setExecutor !== 'function') return tools.execute(input);
+  if (typeof tools.setExecutor !== 'function' && typeof tools.setRoot !== 'function') return tools.execute(input);
   const { callId, name, arguments: args, ...context } = input;
   const batch = await tools.execute({ ...context, calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }] });
   assert.equal(batch.results.length, 1, 'boundary probe requires exactly one result');

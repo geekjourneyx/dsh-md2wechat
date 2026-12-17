@@ -42,7 +42,7 @@ describe('actionable workspace recovery and delivery reconciliation', () => {
     const readPreview = vi.fn(async () => { if (failed) { failed = false; throw new Error('first read failed') } return '<p>同一版本的预览已重新读取</p>' })
     await mount({ get: async () => view, dispatch: async () => view, readPreview })
     expect(container.querySelector('iframe')).toBeNull()
-    await click('重新加载文章')
+    await click('重试读取排版')
     expect(readPreview).toHaveBeenCalledTimes(2)
     expect(container.querySelector('iframe')?.srcdoc).toContain('同一版本的预览已重新读取')
   })
@@ -65,4 +65,30 @@ describe('actionable workspace recovery and delivery reconciliation', () => {
     expect(dispatch.mock.calls.map(call => call[1])).toEqual([{ type: 'reconcile-delivery', confirmed: true }])
     expect(container.textContent).not.toContain('确认已核对，解除保护')
   })
+})
+
+it('never labels a previous preview as current and retries only the read', async () => {
+  const dispatch = vi.fn(async () => ({ ...view, version: 2 }))
+  const readPreview = vi.fn().mockResolvedValueOnce('<p>旧内容</p>').mockRejectedValueOnce(Error('private')).mockResolvedValueOnce('<p>新内容</p>')
+  await mount({ get: async () => view, dispatch, readPreview })
+  await click('更新预览')
+  expect(container.querySelector('iframe')).toBeNull()
+  expect(container.textContent).not.toContain('private')
+  await click('重试读取排版')
+  expect(container.querySelector('iframe')?.srcdoc).toContain('新内容')
+  expect(dispatch).toHaveBeenCalledTimes(1)
+})
+
+it('reports interrupted progress and resumes without duplicate requests', async () => {
+  vi.useFakeTimers()
+  try {
+    const get = vi.fn().mockResolvedValueOnce({ ...view, suggestionRequest: { id: '1', kind: 'layout', status: 'pending' } }).mockRejectedValueOnce(Error()).mockResolvedValue(view)
+    await mount({ get, dispatch: async () => view, readPreview: async () => '<p>正文</p>' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200) })
+    expect(container.textContent).toContain('正在自动重试')
+    expect(button('高级排版').disabled).toBe(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200) })
+    expect(container.textContent).not.toContain('正在自动重试')
+    expect(button('高级排版').disabled).toBe(false)
+  } finally { vi.useRealTimers() }
 })
