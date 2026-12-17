@@ -42,6 +42,8 @@ export function createOperationTurnRunner(ctx: Context): OperationTurnRunner {
       }
     }
   }
+  // Wrap context injectors so they cannot append a reminder after we consume
+  // the reserved message. Admission still runs through next() before any work.
   const offStep = ctx.on('agent/pre-step', async ({ agent, messages, step, signal }, next): Promise<PreStepDecision> => {
     const entry = pending.get(agent)
     if (entry === undefined || !messages.some(message => message.id === entry.message.id)) return next()
@@ -73,7 +75,7 @@ export function createOperationTurnRunner(ctx: Context): OperationTurnRunner {
       // Never await idle here: the driver is waiting for this hook to return.
       if (entry.complete === undefined) remove(entry)
     }
-  })
+  }, { prepend: true })
   const offStatus = ctx.on('agent/status', ({ agent, status }) => {
     const entry = pending.get(agent)
     if (status !== 'idle' || entry === undefined) return

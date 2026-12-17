@@ -94,7 +94,7 @@ export function apply(ctx){
   const events=agent.session.snapshotEvents();
   const calls=events.filter(e=>e.type==='tool/call'),results=events.filter(e=>e.type==='tool/result');
   const result=results.find(e=>e.data.meta?.kind==='md2wechat-creator');
-  const audit={bootId:process.env.E2E_BOOT_ID,resumed,events:[],denied,outside,sessionId:agent.id,panelSessionId:handles.panel.agent.id,legacySessionId:handles.legacy?.agent.id,historicalFixture:handles.legacy?'seeded genuine fixture events with intentionally obsolete articleId':null,calls,results,articleId:result?.data.meta?.articleId,toolCount:ctx.tools.schemas().length,controlSequence:0};
+  const audit={bootId:process.env.E2E_BOOT_ID,resumed,events:[],denied,outside,sessionId:agent.id,panelSessionId:handles.panel.agent.id,legacySessionId:handles.legacy?.agent.id,historicalFixture:handles.legacy?'seeded genuine fixture events with intentionally obsolete articleId':null,calls,results,articleId:result?.data.meta?.articleId,toolCount:(ctx.tools.schemas?.() ?? ctx.tools.getAll(agent)).length,controlSequence:0};
   const persist=async()=>{
     const control=JSON.parse(await readFile(process.env.E2E_FIXTURE_CONTROL,'utf8'));
     if(control.sequence>audit.controlSequence){

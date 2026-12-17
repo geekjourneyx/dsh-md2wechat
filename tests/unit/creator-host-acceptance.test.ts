@@ -21,6 +21,7 @@ describe('installed creator acceptance support', () => {
       return { results: [{ callId: 'probe', result: denied }], additionalContexts: [], concluded: false }
     } }
     expect(await executeFixtureTool(tools, input)).toEqual(denied)
+    expect(await executeFixtureTool({ setRoot() {}, execute: tools.execute }, input)).toEqual(denied)
   })
 
   it('rejects missing or unrelated batch results instead of accepting a false boundary pass', async () => {
